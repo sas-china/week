@@ -12,6 +12,8 @@ export interface AppPrefs {
   sampleDismissedVersion?: string;
   /** 上一次启动时的软件版本号；用于判断是否刚升级，决定要不要展示本次更新内容 */
   lastRunVersion?: string;
+  /** 操作日志中显示的修改人署名 */
+  operatorName?: string;
 }
 
 export interface SyncSettings {
@@ -160,12 +162,12 @@ export async function initAppSettings(): Promise<void> {
   }
 }
 
-/** 读取 WebDAV 云同步设置（同步） */
+/** 读取遗留同步配置字段（兼容旧版 settings.json） */
 export function getSyncSettings(): SyncSettings {
   return cachedSync;
 }
 
-/** 保存 WebDAV 云同步设置并异步落盘 */
+/** 保存遗留同步配置字段并异步落盘（兼容旧版 settings.json） */
 export function saveSyncSettings(patch: Partial<SyncSettings>): SyncSettings {
   cachedSync = { ...cachedSync, ...patch };
   try {

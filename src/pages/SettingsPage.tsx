@@ -6,30 +6,26 @@ import {
   writeBinaryFile,
   getAppLogs,
   openUrl,
-  webdavTest,
-  webdavRemoteMeta,
-  listenWebdavPullProgress,
-  listenWebdavPushProgress,
-  type WebdavPullProgress,
-  type RemoteSyncMeta,
 } from '../utils/tauri';
 import {
   getTreeLayoutMode,
   setTreeLayoutMode,
   shouldShowSampleEntry,
   setSampleEntryEnabled,
+  getOperatorName,
+  setOperatorName,
   type TreeLayoutMode,
 } from '../utils/appPrefs';
 import {
-  getSyncSettings,
-  saveSyncSettings,
-  isSyncConfigured,
-  remoteDirFor,
-  ensureSyncKey,
-  formatSyncTime,
-  formatBytes,
-  type SyncSettings,
-} from '../utils/cloudSync';
+  readAuditLogs,
+  getAuditLogLocation,
+  formatAuditTime,
+  AUDIT_LOG_UPDATED_EVENT,
+  AUDIT_LOG_LIMIT,
+  type AuditLogEntry,
+} from '../utils/auditLog';
+import { startMediaCleanup, formatCleanupBytes } from '../utils/mediaCleanup';
+import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { subscribeSettings } from '../utils/appSettings';
 import { checkForUpdate } from '../utils/updateChecker';
 import { useUpdateStore } from '../store/updateStore';
@@ -58,10 +54,10 @@ export default function SettingsPage() {
     isAnonymized,
     toggleAnonymization,
     currentFilePath,
-    syncPushToCloud,
-    syncPullFromCloud,
+    serverTarget,
     webLocked,
   } = useFamilyStore();
+  const cleanup = useMediaCleanupStore();
 
   // 只读模式下拦截所有会修改档案的操作
   const blockedByLock = () => {
@@ -100,51 +96,53 @@ export default function SettingsPage() {
     showToast(enabled ? '已开启！返回首页将显示「示例家谱」' : '已关闭首页「示例家谱」入口', 'success');
   };
 
-  // 多设备同步
-  const [sync, setSync] = useState<SyncSettings>(() => getSyncSettings());
-  const [syncProviderTab, setSyncProviderTab] = useState<'webdav' | 'others'>('webdav');
-  const [testStatus, setTestStatus] = useState<{ ok: boolean; message: string } | null>(null);
-  const [showSyncPass, setShowSyncPass] = useState(false);
-  const [syncBusy, setSyncBusy] = useState<'' | 'test' | 'push' | 'pull'>('');
-  const [remoteMeta, setRemoteMeta] = useState<RemoteSyncMeta | null>(null);
-  const [pullProgress, setPullProgress] = useState<WebdavPullProgress>({
-    stage: 'project',
-    current: 0,
-    total: 0,
-    fileName: '',
-    message: '准备拉取…',
-  });
-  const [pullElapsed, setPullElapsed] = useState(0);
+  // 操作日志：修改人署名与日志列表
+  const [operatorInput, setOperatorInput] = useState(() => getOperatorName());
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+
+  const refreshAuditLogs = async (silent = false) => {
+    const s = useFamilyStore.getState();
+    if (!s.project) return;
+    if (!silent) {
+      setAuditLoading(true);
+      setAuditError('');
+    }
+    try {
+      const entries = await readAuditLogs({
+        serverTarget: s.serverTarget,
+        workspacePath: s.currentFilePath,
+        familyName: s.project.meta.familyName,
+      });
+      setAuditLogs(entries);
+      setAuditError('');
+    } catch (err) {
+      if (!silent) setAuditError(`读取操作日志失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      if (!silent) setAuditLoading(false);
+    }
+  };
 
   useEffect(() => {
-    if (syncBusy !== 'pull' && syncBusy !== 'push') {
-      setPullElapsed(0);
-      return;
-    }
-    const started = Date.now();
-    const tick = () => setPullElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
-    tick();
-    const timer = window.setInterval(tick, 500);
-    let active = true;
-    let unlisten: (() => void) | undefined;
-    const subscribe = syncBusy === 'push' ? listenWebdavPushProgress : listenWebdavPullProgress;
-    subscribe((p) => {
-      if (active) setPullProgress(p);
-    }).then((stop) => {
-      if (active) unlisten = stop;
-      else stop();
-    });
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      unlisten?.();
+    void refreshAuditLogs(true);
+    const onUpdated = () => {
+      void refreshAuditLogs(true);
     };
-  }, [syncBusy]);
+    window.addEventListener(AUDIT_LOG_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, onUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serverTarget, currentFilePath, project?.meta.familyName]);
+
+  const handleSaveOperator = () => {
+    const saved = setOperatorName(operatorInput);
+    setOperatorInput(saved);
+    showToast(`修改人署名已保存为「${saved}」`, 'success');
+  };
 
   useEffect(() => {
     return subscribeSettings(() => {
       setSampleEntryEnabledState(shouldShowSampleEntry(__APP_VERSION__));
-      setSync(getSyncSettings());
       setTreeLayoutModeState(getTreeLayoutMode());
     });
   }, []);
@@ -169,15 +167,26 @@ export default function SettingsPage() {
     setToastKey(k => k + 1);
   };
 
-  // 从侧边栏「云同步」等外部链接进来时，自动切换到高级设置标签并滚动
+  // 从侧边栏等外部链接进来时，自动切换到高级设置标签并滚动到对应区块
   useEffect(() => {
-    if (window.location.hash === '#sync-section') {
-      setActiveTab('advanced');
-      const timer = window.setTimeout(() => {
-        document.getElementById('sync-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 150);
-      return () => window.clearTimeout(timer);
-    }
+    let timer: number | null = null;
+    const applyHash = () => {
+      const hash = window.location.hash;
+      if (hash === '#sync-section' || hash === '#cleanup-section' || hash === '#audit-log-section') {
+        setActiveTab('advanced');
+        const targetId = hash === '#sync-section' ? 'cleanup-section' : hash.slice(1);
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 150);
+      }
+    };
+    applyHash();
+    window.addEventListener('hashchange', applyHash);
+    return () => {
+      window.removeEventListener('hashchange', applyHash);
+      if (timer) window.clearTimeout(timer);
+    };
   }, []);
 
   // -------------------- 自定义对话框 --------------------
@@ -212,40 +221,6 @@ export default function SettingsPage() {
       closeDialog();
     }
   };
-
-  // -------------------- 多设备同步：设置与云端状态 --------------------
-  const patchSync = (patch: Partial<SyncSettings>) => {
-    setTestStatus(null);
-    setSync(saveSyncSettings(patch));
-  };
-
-  const syncKeyOf = project ? ensureSyncKey(project).key : '';
-
-  const refreshRemoteMeta = async () => {
-    if (!isTauri() || !isSyncConfigured(sync) || !syncKeyOf) {
-      setRemoteMeta(null);
-      setTestStatus(null);
-      return;
-    }
-    try {
-      const meta = await webdavRemoteMeta(
-        sync.server,
-        sync.username,
-        sync.password,
-        remoteDirFor(sync, syncKeyOf)
-      );
-      setRemoteMeta(meta);
-      setTestStatus({ ok: true, message: '已连接云端' });
-    } catch (err: any) {
-      setRemoteMeta(null);
-      setTestStatus({ ok: false, message: err?.message || '连接失败' });
-    }
-  };
-
-  useEffect(() => {
-    refreshRemoteMeta();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [syncKeyOf, sync.server, sync.username, sync.password, sync.remoteRoot]);
 
   // -------------------- 表单提交 --------------------
   if (!project) return null;
@@ -453,143 +428,32 @@ export default function SettingsPage() {
     }
   };
 
-  // ==================== 多设备同步 ====================
-  const cloudDir = project ? remoteDirFor(sync, ensureSyncKey(project).key) : '';
-
-  const handleSyncTest = async () => {
-    if (!isTauri()) {
-      showToast('云同步仅在桌面版可用', 'error');
+  // ==================== 无用媒体清理 ====================
+  const handleStartCleanup = () => {
+    if (blockedByLock()) return;
+    if (!serverTarget) {
+      showToast('当前家谱不是服务器档案，暂不支持自动清理无用媒体', 'error');
       return;
     }
-    if (!isSyncConfigured(sync)) {
-      showToast('请先填写服务器地址、账号和应用密码', 'error');
+    if (cleanup.status === 'running') {
+      showToast('后台清理正在进行中，可在右下角查看进度', 'error');
       return;
     }
-    setSyncBusy('test');
-    setTestStatus(null);
-    try {
-      const root = sync.remoteRoot.replace(/^\/+|\/+$/g, '') || 'yiranji';
-      await webdavTest(sync.server, sync.username, sync.password, root);
-      setTestStatus({ ok: true, message: '已连接' });
-      showToast('连接成功', 'success');
-      await refreshRemoteMeta();
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      setTestStatus({ ok: false, message: `连接失败：${msg}` });
-      showToast(`连接失败：${msg}`, 'error');
-    } finally {
-      setSyncBusy('');
-    }
-  };
-
-  const handleSyncPush = async () => {
-    if (!isTauri()) {
-      showToast('云同步仅在桌面版可用', 'error');
-      return;
-    }
-    if (!currentFilePath) {
-      showToast('请先把档案保存到本地文件夹', 'error');
-      return;
-    }
-    if (!isSyncConfigured(sync)) {
-      showToast('请先填写服务器地址、账号和应用密码', 'error');
-      return;
-    }
-
-    const remoteNewer =
-      !!remoteMeta?.projectUpdatedAt &&
-      remoteMeta.projectUpdatedAt > (project.meta.updatedAt || '');
-
-    const executePush = async () => {
-      setPullProgress({
-        stage: 'init',
-        current: 0,
-        total: 0,
-        fileName: 'project.yrp',
-        message: '正在连接云端并准备上传目录…',
-      });
-      setSyncBusy('push');
-      try {
-        const report = await syncPushToCloud();
-        showToast(
-          `已上传：新增媒体 ${report.uploadedMedia} 个、跳过已存在 ${report.skippedMedia} 个，工程数据 ${formatBytes(report.projectBytes)}`,
-          'success'
-        );
-        await refreshRemoteMeta();
-      } catch (err: any) {
-        showToast(`上传失败：${err?.message || err}`, 'error');
-      } finally {
-        setSyncBusy('');
-      }
-    };
-
-    if (remoteNewer) {
-      setDialog({
-        show: true,
-        title: '云端档案版本较新',
-        message: `云端版本（来自 ${remoteMeta!.device}，修改于 ${formatSyncTime(remoteMeta!.projectUpdatedAt)}）比当前本机档案新。直接上传将覆盖云端数据，是否确定强制覆盖？`,
-        confirmText: '强制覆盖云端',
-        tone: 'danger',
-        onConfirm: async () => {
-          await executePush();
-          return true;
-        },
-      });
-      return;
-    }
-
-    await executePush();
-  };
-
-  const doPull = async () => {
-    setPullProgress({
-      stage: 'project',
-      current: 1,
-      total: 0,
-      fileName: 'project.yrp',
-      message: '正在拉取家谱主档案数据…',
-    });
-    setSyncBusy('pull');
-    try {
-      const report = await syncPullFromCloud();
-      showToast(
-        `已拉取云端档案：新增媒体 ${report.downloadedMedia} 个${report.backupPath ? '，原档案已备份' : ''}`,
-        'success'
-      );
-      await refreshRemoteMeta();
-    } catch (err: any) {
-      showToast(`拉取失败：${err?.message || err}`, 'error');
-    } finally {
-      setSyncBusy('');
-    }
-  };
-
-  const handleSyncPull = () => {
-    if (!isTauri()) {
-      showToast('云同步仅在桌面版可用', 'error');
-      return;
-    }
-    if (!currentFilePath) {
-      showToast('请先把档案保存到本地文件夹', 'error');
-      return;
-    }
-    if (!isSyncConfigured(sync)) {
-      showToast('请先填写服务器地址、账号和应用密码', 'error');
-      return;
-    }
-
     setDialog({
       show: true,
-      title: '从云端拉取',
-      message: `将用云端档案覆盖本机当前档案，本机会先把 project.yrp 备份到 .sync-backup 目录。${
-        remoteMeta
-          ? `云端版本更新于 ${formatSyncTime(remoteMeta.updatedAt)}（来自 ${remoteMeta.device}）。`
-          : ''
-      }`,
-      confirmText: '确认拉取',
-      tone: 'primary',
+      title: '清理无用媒体',
+      message:
+        '将检查当前家谱数据引用、服务器已保存的工程数据以及页面正在调用的媒体，只删除完全没有被引用的照片、头像、音频、视频等文件。清理在后台执行，期间可以继续其他操作或切换页面。确认开始清理吗？',
+      confirmText: '开始后台清理',
+      tone: 'danger',
       onConfirm: async () => {
-        await doPull();
+        const started = startMediaCleanup();
+        if (started) {
+          showToast('已开始后台清理无用媒体，可继续操作或切换页面', 'success');
+        } else {
+          const st = useMediaCleanupStore.getState();
+          showToast(st.message || st.error || '无法启动清理', 'error');
+        }
         return true;
       },
     });
@@ -610,55 +474,14 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* ---- 密码验证对话框 ---- */}
-      {(dialog || syncBusy === 'push' || syncBusy === 'pull') && (
-        <div className="custom-dialog-overlay" onClick={() => !syncBusy && closeDialog()}>
+      {/* ---- 确认 / 密码验证对话框 ---- */}
+      {dialog && (
+        <div className="custom-dialog-overlay" onClick={closeDialog}>
           <div
             className="custom-dialog-box"
-            style={{
-              position: 'relative',
-              overflow: 'hidden',
-              minHeight: syncBusy === 'pull' || syncBusy === 'push' ? '340px' : undefined,
-              transition: 'min-height 0.2s ease',
-            }}
+            style={{ position: 'relative', overflow: 'hidden' }}
             onClick={(e) => e.stopPropagation()}
           >
-            {(syncBusy === 'pull' || syncBusy === 'push') && (
-              <div className="saveas-loading-overlay" role="status" aria-live="polite">
-                <div className="saveas-loading-inner">
-                  <div className="saveas-loading-emblem" aria-hidden="true">
-                    <img src="/week-logo.png" alt="" className="saveas-loading-logo" draggable={false} />
-                  </div>
-
-                  <div className="saveas-loading-title">
-                    {syncBusy === 'push'
-                      ? `正在上传「${project.meta.familyName || '当前家谱'}」到云端`
-                      : `正在从云端拉取「${project.meta.familyName || '当前家谱'}」`}
-                  </div>
-
-                  {pullProgress.fileName && (
-                    <p className="saveas-loading-file" title={pullProgress.fileName}>
-                      {pullProgress.fileName}
-                    </p>
-                  )}
-
-                  <div className="saveas-loading-stage-line">
-                    <span className="route-loading-spinner" aria-hidden="true" />
-                    <span className="saveas-loading-stage">{pullProgress.message}</span>
-                  </div>
-
-                  <div className="saveas-loading-track" aria-hidden="true">
-                    <span className="saveas-loading-bar" />
-                  </div>
-
-                  <p className="saveas-loading-hint">
-                    已用 {pullElapsed} 秒 · 档案包含较多照片、音频时，{syncBusy === 'push' ? '上传' : '拉取'}需要一些时间，请稍候
-                  </p>
-                </div>
-              </div>
-            )}
-            {dialog && (
-              <>
             <div className="custom-dialog-header">
               <span className="custom-dialog-icon">🔒</span>
               <span className="custom-dialog-title">{dialog.title}</span>
@@ -691,8 +514,6 @@ export default function SettingsPage() {
                 {dialog.confirmText || '确认取消'}
               </button>
             </div>
-              </>
-            )}
           </div>
         </div>
       )}
@@ -839,250 +660,6 @@ export default function SettingsPage() {
               </div>
             )}
 
-            {/* 2. 多设备云同步（原「档案存储」页已移除，同步设置并入高级设置） */}
-            {activeTab === 'advanced' && (
-              <>
-                {/* 多设备云同步 */}
-                <div className="settings-section" id="sync-section">
-                  <div
-                    className="settings-section-title toggle-setting-row"
-                    style={{
-                      borderBottom: sync.enabled ? '1px solid var(--color-border-light)' : 'none',
-                      marginBottom: sync.enabled ? 'var(--space-5)' : 0,
-                      paddingBottom: sync.enabled ? 'var(--space-3)' : 0,
-                    }}
-                  >
-                    <div>
-                      <span>多设备云同步</span>
-                      {!isTauri() && (
-                        <p className="dev-tool-desc" style={{ marginTop: '4px', marginBottom: 0, fontWeight: 400 }}>
-                          <strong>网页版不支持云同步，请安装桌面版使用。</strong>
-                        </p>
-                      )}
-                    </div>
-                    <label className="ios-switch" title="开启或关闭多设备云同步">
-                      <input
-                        type="checkbox"
-                        checked={sync.enabled}
-                        onChange={(e) => patchSync({ enabled: e.target.checked })}
-                      />
-                      <span className="ios-slider" />
-                    </label>
-                  </div>
-
-                  {sync.enabled && (
-                    <div className="sync-section-body">
-                      {/* 书签切换栏 */}
-                      <div className="sync-provider-tabs">
-                        <button
-                          type="button"
-                          className={`sync-provider-tab ${syncProviderTab === 'webdav' ? 'active' : ''}`}
-                          onClick={() => setSyncProviderTab('webdav')}
-                        >
-                          WebDAV
-                        </button>
-                        <button
-                          type="button"
-                          className={`sync-provider-tab ${syncProviderTab === 'others' ? 'active' : ''}`}
-                          onClick={() => setSyncProviderTab('others')}
-                        >
-                          其他方式
-                        </button>
-                      </div>
-
-                      {syncProviderTab === 'others' ? (
-                        <div className="sync-others-placeholder">
-                          <span>正在规划中...</span>
-                        </div>
-                      ) : (
-                        <>
-                          {/* 1. 服务地址 (75%) + 云端根目录 (25%) */}
-                          <div className="sync-server-root-row">
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" htmlFor="syncServer">服务地址</label>
-                              <input
-                                id="syncServer"
-                                type="text"
-                                className="form-input"
-                                value={sync.server}
-                                autoComplete="off"
-                                spellCheck={false}
-                                placeholder="https://your-webdav.com/webdav/"
-                                onChange={(e) => patchSync({ server: e.target.value })}
-                              />
-                            </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" htmlFor="syncRoot">云端根目录</label>
-                              <input
-                                id="syncRoot"
-                                type="text"
-                                className="form-input"
-                                value={sync.remoteRoot}
-                                autoComplete="off"
-                                spellCheck={false}
-                                placeholder="yiranji"
-                                onChange={(e) => patchSync({ remoteRoot: e.target.value })}
-                              />
-                            </div>
-                          </div>
-
-                          {/* 2. 本家谱的云端位置（单行居中框） */}
-                          <div className="sync-cloud-location-box">
-                            本家谱的云端位置：<strong>{cloudDir || '填写服务地址后自动关联'}</strong>
-                          </div>
-
-                          {/* 3. 账号 (50%) + 应用密码 (50%) */}
-                          <div className="sync-account-row">
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" htmlFor="syncUser">账号</label>
-                              <input
-                                id="syncUser"
-                                type="text"
-                                className="form-input"
-                                value={sync.username}
-                                autoComplete="off"
-                                spellCheck={false}
-                                placeholder="登录邮箱 / 用户名"
-                                onChange={(e) => patchSync({ username: e.target.value })}
-                              />
-                            </div>
-                            <div className="form-group" style={{ marginBottom: 0 }}>
-                              <label className="form-label" htmlFor="syncPass">应用密码</label>
-                              <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
-                                <input
-                                  id="syncPass"
-                                  type={showSyncPass ? 'text' : 'password'}
-                                  className="form-input"
-                                  value={sync.password}
-                                  autoComplete="new-password"
-                                  spellCheck={false}
-                                  placeholder="WebDAV 应用密码"
-                                  style={{ paddingRight: '38px' }}
-                                  onChange={(e) => patchSync({ password: e.target.value })}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => setShowSyncPass(!showSyncPass)}
-                                  style={{
-                                    position: 'absolute',
-                                    right: '6px',
-                                    background: 'none',
-                                    border: 'none',
-                                    cursor: 'pointer',
-                                    color: 'var(--color-text-secondary, #666)',
-                                    padding: '4px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                  }}
-                                  title={showSyncPass ? '隐藏密码' : '显示密码'}
-                                >
-                                  {showSyncPass ? (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                                      <line x1="1" y1="1" x2="23" y2="23"></line>
-                                    </svg>
-                                  ) : (
-                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                      <circle cx="12" cy="12" r="3"></circle>
-                                    </svg>
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* 4. 版本状态卡片（右侧贴合渐变色块） */}
-                          <div className="sync-status-card">
-                            <div className="sync-status-info">
-                              <div className="sync-status-line">
-                                <span className="sync-status-key">云端版本</span>
-                                <span className="sync-status-value">
-                                  {remoteMeta
-                                    ? `${formatSyncTime(remoteMeta.projectUpdatedAt)} · 来自 ${remoteMeta.device} · 第 ${remoteMeta.revision} 版`
-                                    : isSyncConfigured(sync)
-                                      ? '尚未上传过'
-                                      : '未配置'}
-                                </span>
-                              </div>
-                              <div className="sync-status-line">
-                                <span className="sync-status-key">本机档案</span>
-                                <span className="sync-status-value">{formatSyncTime(project.meta.updatedAt)}</span>
-                              </div>
-                              {remoteMeta && remoteMeta.projectUpdatedAt > (project.meta.updatedAt || '') && (
-                                <div className="sync-status-warn">云端比本机新，建议先「从云端拉取」再继续编辑</div>
-                              )}
-                            </div>
-
-                            <div
-                              className={`sync-status-gradient-badge ${testStatus ? (testStatus.ok ? 'connected' : 'error') : 'untested'}`}
-                              title={testStatus?.message}
-                            >
-                              <span>
-                                {testStatus
-                                  ? (testStatus.ok ? '已连接云端' : '连接失败')
-                                  : (isSyncConfigured(sync) ? '未连接' : '未配置')}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* 5. 操作按钮组 */}
-                          <div className="sync-actions-row">
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={handleSyncTest}
-                              disabled={!!syncBusy || !isTauri()}
-                            >
-                              {syncBusy === 'test' && <span className="btn-spinner" />}
-                              {syncBusy === 'test' ? '连接中…' : '⚡ 测试连接'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={handleSyncPush}
-                              disabled={!!syncBusy || !isTauri()}
-                            >
-                              {syncBusy === 'push' && <span className="btn-spinner" />}
-                              {syncBusy === 'push' ? '上传中…' : '⤴️ 上传到云端'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-sm"
-                              onClick={handleSyncPull}
-                              disabled={!!syncBusy || !isTauri()}
-                            >
-                              {syncBusy === 'pull' && <span className="btn-spinner" />}
-                              {syncBusy === 'pull' ? '拉取中…' : '⤵️ 从云端拉取'}
-                            </button>
-                          </div>
-
-                          {/* 6. 高级同步偏好 */}
-                          <div className="sync-switch-options">
-                            <div className="sync-switch-row">
-                              <div>
-                                <div className="sync-switch-title">进入家谱时检查云端更新</div>
-                                <div className="sync-switch-desc">打开档案时若发现云端版本较新，将提示拉取</div>
-                              </div>
-                              <label className="ios-switch">
-                                <input
-                                  type="checkbox"
-                                  checked={sync.autoCheck}
-                                  onChange={(e) => patchSync({ autoCheck: e.target.checked })}
-                                />
-                                <span className="ios-slider" />
-                              </label>
-                            </div>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-
             {/* 3. 高级设置 */}
             {activeTab === 'advanced' && (
               <>
@@ -1220,6 +797,168 @@ export default function SettingsPage() {
                       {isExporting ? '⏳ 正在导出...' : '📦 导出脱敏数据'}
                     </button>
                   </div>
+                </div>
+
+                {/* 无用数据清理卡片 */}
+                <div className="settings-section" id="cleanup-section">
+                  <div className="settings-section-title">无用数据清理</div>
+                  <p className="dev-tool-desc">
+                    扫描当前服务器家谱的媒体目录（或 .yrj 档案包），清理没有被任何人员资料引用的照片、头像、音频、视频等文件。
+                    <br />
+                    清理前会检查：当前家谱数据引用、服务器上已保存的工程数据、页面正在调用的媒体（数据连接）；只有完全没有被调用的文件才会删除。
+                    <br />
+                    清理在后台执行，切换页面或继续编辑都不会中断，右下角会显示后台进度。
+                  </p>
+                  <div className="cleanup-info-box">
+                    <div className="cleanup-info-row">
+                      <span className="cleanup-info-key">当前档案</span>
+                      <span className="cleanup-info-val">
+                        {serverTarget
+                          ? serverTarget.kind === 'dir'
+                            ? `服务器文件夹档案「${serverTarget.name}」（媒体目录 media/）`
+                            : `服务器档案「${serverTarget.name}」`
+                          : '非服务器档案，暂不支持自动清理'}
+                      </span>
+                    </div>
+                    <div className="cleanup-info-row">
+                      <span className="cleanup-info-key">日志与数据位置</span>
+                      <span className="cleanup-info-val">{getAuditLogLocation({ serverTarget, workspacePath: currentFilePath, familyName: project.meta.familyName })}</span>
+                    </div>
+                  </div>
+                  <div className="cleanup-action-row">
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={handleStartCleanup}
+                      disabled={!serverTarget || cleanup.status === 'running'}
+                    >
+                      {cleanup.status === 'running' && <span className="btn-spinner" />}
+                      {cleanup.status === 'running' ? '后台清理中…' : '🧹 检查并清理无用媒体'}
+                    </button>
+                    {cleanup.status === 'running' && (
+                      <span className="cleanup-bg-hint">正在后台执行，可切换页面，右下角会持续显示进度</span>
+                    )}
+                    {cleanup.status === 'done' && cleanup.finishedAt > 0 && (
+                      <span className="cleanup-bg-hint">上次清理完成于 {formatAuditTime(new Date(cleanup.finishedAt).toISOString())}</span>
+                    )}
+                  </div>
+                  {cleanup.status !== 'idle' && (
+                    <div className={`cleanup-status-card ${cleanup.status}`}>
+                      {cleanup.status === 'running' && (
+                        <div className="cleanup-progress-track" aria-hidden="true">
+                          <span
+                            className="cleanup-progress-bar"
+                            style={{
+                              width: `${
+                                cleanup.phase === 'delete' && cleanup.orphanFiles > 0
+                                  ? Math.min(100, Math.round((cleanup.processedFiles / cleanup.orphanFiles) * 100))
+                                  : 30
+                              }%`,
+                            }}
+                          />
+                        </div>
+                      )}
+                      <div className="cleanup-status-message">
+                        {cleanup.targetLabel ? <strong>{cleanup.targetLabel}：</strong> : null}
+                        {cleanup.message}
+                      </div>
+                      <div className="cleanup-stats">
+                        <span>扫描文件：{cleanup.totalFiles}</span>
+                        <span>引用保留：{cleanup.referencedFiles}</span>
+                        <span>无用文件：{cleanup.orphanFiles}</span>
+                        <span>
+                          已清理：{cleanup.deletedFiles}
+                          {cleanup.deletedBytes > 0 ? `（${formatCleanupBytes(cleanup.deletedBytes)}）` : ''}
+                        </span>
+                        {cleanup.failedFiles > 0 && <span className="cleanup-failed">失败：{cleanup.failedFiles}</span>}
+                      </div>
+                      {cleanup.orphanPaths.length > 0 && (
+                        <details className="cleanup-orphan-list">
+                          <summary>查看检查出的无用文件（{cleanup.orphanPaths.length} 个）</summary>
+                          <ul>
+                            {cleanup.orphanPaths.map((p) => (
+                              <li key={p}>{p}</li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* 操作日志卡片 */}
+                <div className="settings-section" id="audit-log-section">
+                  <div className="settings-section-title">操作日志</div>
+                  <p className="dev-tool-desc">
+                    自动记录新建、导入、保存、人员与亲属关系修改、清理无用媒体等操作，每条包含修改人、日期时间、操作内容与登录 IP，
+                    保存在当前家谱数据目录中，最多保留最近 {AUDIT_LOG_LIMIT} 条。
+                  </p>
+                  <div className="audit-operator-row">
+                    <div className="form-group" style={{ marginBottom: 0, flex: 1 }}>
+                      <label className="form-label" htmlFor="auditOperator">修改人署名</label>
+                      <input
+                        id="auditOperator"
+                        type="text"
+                        className="form-input"
+                        value={operatorInput}
+                        maxLength={30}
+                        autoComplete="off"
+                        spellCheck={false}
+                        placeholder={`默认：${isTauri() ? '桌面用户' : '网页用户'}`}
+                        onChange={(e) => setOperatorInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveOperator();
+                          }
+                        }}
+                      />
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={handleSaveOperator}>
+                      保存署名
+                    </button>
+                  </div>
+                  <div className="audit-log-meta-row">
+                    <div className="audit-log-location">
+                      日志保存位置：<code>{getAuditLogLocation({ serverTarget, workspacePath: currentFilePath, familyName: project.meta.familyName })}</code>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => { void refreshAuditLogs(); }}
+                      disabled={auditLoading}
+                    >
+                      {auditLoading ? '刷新中…' : '🔄 刷新日志'}
+                    </button>
+                  </div>
+                  {auditError && <div className="settings-alert-message error">{auditError}</div>}
+                  <div className="audit-log-count">
+                    当前共 {auditLogs.length} 条日志（最多保留最近 {AUDIT_LOG_LIMIT} 条，最新在上；下方仅展示最近 200 条，完整日志保存在日志文件中）
+                  </div>
+                  {auditLogs.length === 0 ? (
+                    <div className="audit-log-empty">{auditLoading ? '正在读取日志…' : '暂无操作日志'}</div>
+                  ) : (
+                    <div className="audit-log-list">
+                      {auditLogs
+                        .slice()
+                        .reverse()
+                        .slice(0, 200)
+                        .map((entry) => (
+                          <div className="audit-log-item" key={entry.id}>
+                            <div className="audit-log-item-head">
+                              <span className="audit-log-action">{entry.action}</span>
+                              <span className="audit-log-time">{formatAuditTime(entry.time)}</span>
+                            </div>
+                            <div className="audit-log-content">{entry.content}</div>
+                            <div className="audit-log-foot">
+                              <span>修改人：{entry.operator}</span>
+                              <span>登录 IP：{entry.ip}</span>
+                              {entry.source && <span>{entry.source}</span>}
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
               </>
             )}

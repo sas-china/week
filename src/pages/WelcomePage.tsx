@@ -10,12 +10,8 @@ import {
   deleteProjectWorkspaceFromDisk,
   openUrl,
   installSampleWorkspace,
-  webdavListProjects,
-  listenWebdavPullProgress,
-  type RemoteProject,
-  type WebdavPullProgress,
 } from '../utils/tauri';
-import { getSyncSettings, saveSyncSettings, isSyncConfigured, formatSyncTime } from '../utils/cloudSync';
+import { recordAuditLog } from '../utils/auditLog';
 import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
@@ -55,28 +51,8 @@ export default function WelcomePage() {
     loadRecentProjects,
     removeRecentProject,
     importProjectFromJSON,
-    restoreProjectFromCloud,
     setServerTarget,
   } = useFamilyStore();
-
-  // 云端拉取模态框
-  const [showCloudModal, setShowCloudModal] = useState(false);
-  const [cloudLoading, setCloudLoading] = useState(false);
-  const [cloudError, setCloudError] = useState('');
-  const [cloudProjects, setCloudProjects] = useState<RemoteProject[]>([]);
-  const [restoringDir, setRestoringDir] = useState('');
-  const [restoringName, setRestoringName] = useState('');
-  const [pullProgress, setPullProgress] = useState<WebdavPullProgress>({
-    stage: 'project',
-    current: 0,
-    total: 0,
-    fileName: '',
-    message: '准备拉取…',
-  });
-  const [pullElapsed, setPullElapsed] = useState(0);
-  const [showCloudConfig, setShowCloudConfig] = useState(false);
-  const [isCloudDisabled, setIsCloudDisabled] = useState(false);
-  const [cloudSyncConfig, setCloudSyncConfig] = useState(() => getSyncSettings());
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [surname, setSurname] = useState('');
@@ -216,6 +192,11 @@ export default function WelcomePage() {
       // 记录服务器保存目标：之后「保存档案」直接写回服务器
       setServerTarget({ kind: latest.kind, name: latest.fileName });
       applyWebReadOnly(serverProject);
+      void recordAuditLog(
+        '打开家谱',
+        `自动打开服务器${latest.kind === 'dir' ? '文件夹档案' : '档案'}「${latest.fileName}」`,
+        { serverTarget: { kind: latest.kind, name: latest.fileName }, familyName: serverProject.meta.familyName }
+      );
       navigate('/tree');
     } catch (e: any) {
       if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
@@ -241,6 +222,11 @@ export default function WelcomePage() {
       setPendingServerEntry(null);
       setServerUnlockPassword('');
       setServerUnlockError('');
+      void recordAuditLog(
+        '打开家谱',
+        `从服务器档案列表打开${entry.kind === 'dir' ? '文件夹档案' : '档案'}「${entry.fileName}」${pwd ? '，已输入保护密码' : ''}`,
+        { serverTarget: { kind: entry.kind, name: entry.fileName }, familyName: serverProject.meta.familyName }
+      );
       navigate('/tree');
     } catch (e: any) {
       if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
@@ -277,6 +263,11 @@ export default function WelcomePage() {
         setServerTarget(target);
         applyWebReadOnly(project);
       }
+      void recordAuditLog(
+        '导入 GEDCOM',
+        `导入 GEDCOM 文件「${file.name}」为新家谱「${project.meta.familyName}」${target ? `，保存至服务器目录 ${target.name}` : ''}`,
+        { serverTarget: target, familyName: project.meta.familyName }
+      );
       navigate('/tree');
     } catch (e: any) {
       showCustomAlert(`导入 GEDCOM 失败：${e?.message || e}`);
@@ -306,6 +297,11 @@ export default function WelcomePage() {
     setPendingYrjImport(null);
     setYrjUnlockPassword('');
     setYrjUnlockError('');
+    void recordAuditLog(
+      '导入 YRJ 档案',
+      `导入 YRJ 档案「${fileName}」为家谱「${project.meta.familyName}」${target ? `，保存至服务器档案 ${target.name}` : ''}${pwd ? '（已输入密码解密）' : ''}`,
+      { serverTarget: target, familyName: project.meta.familyName }
+    );
     navigate('/tree');
   };
 
@@ -503,118 +499,6 @@ export default function WelcomePage() {
     }
   };
 
-  const loadCloudList = async (sync = getSyncSettings()) => {
-    setCloudLoading(true);
-    setCloudError('');
-    try {
-      const list = await webdavListProjects(
-        sync.server,
-        sync.username,
-        sync.password,
-        sync.remoteRoot || 'yiranji'
-      );
-      setCloudProjects(list);
-    } catch (err: any) {
-      setCloudError(err?.message || String(err));
-    } finally {
-      setCloudLoading(false);
-    }
-  };
-
-  // 从云端获取家谱（严格响应总开关与未配置状态）
-  const handleOpenCloud = async () => {
-    const sync = getSyncSettings();
-    setCloudSyncConfig(sync);
-    setShowCloudModal(true);
-    setCloudError('');
-
-    if (!isSyncConfigured(sync)) {
-      setIsCloudDisabled(false);
-      setShowCloudConfig(true);
-      return;
-    }
-
-    if (!sync.enabled) {
-      setIsCloudDisabled(true);
-      setShowCloudConfig(false);
-      return;
-    }
-
-    setIsCloudDisabled(false);
-    setShowCloudConfig(false);
-    await loadCloudList(sync);
-  };
-
-  const handleSaveCloudConfig = async () => {
-    if (!cloudSyncConfig.server.trim() || !cloudSyncConfig.username.trim() || !cloudSyncConfig.password) {
-      setCloudError('请完整填写服务地址、账号和应用密码');
-      return;
-    }
-    const updated = saveSyncSettings({
-      ...cloudSyncConfig,
-      enabled: true,
-    });
-    setCloudSyncConfig(updated);
-    setShowCloudConfig(false);
-    await loadCloudList(updated);
-  };
-
-  // 恢复家谱：联动“默认保存位置”，若已设置则直接使用，无需每次手动选择
-  useEffect(() => {
-    if (!restoringDir) {
-      setPullElapsed(0);
-      return;
-    }
-    const started = Date.now();
-    const tick = () => setPullElapsed(Math.max(0, Math.floor((Date.now() - started) / 1000)));
-    tick();
-    const timer = window.setInterval(tick, 500);
-    return () => window.clearInterval(timer);
-  }, [restoringDir]);
-
-  const handleRestoreProject = async (rp: RemoteProject) => {
-    let unlisten: (() => void) | undefined;
-    try {
-      const defaultDir = getDefaultSaveDir();
-      let parentDir: string = defaultDir || '';
-      if (!parentDir) {
-        const selected = await selectProjectParentDir();
-        if (!selected) return;
-        parentDir = selected;
-      }
-      const targetName = rp.familyName || rp.dir;
-      setRestoringName(targetName);
-      setPullProgress({
-        stage: 'project',
-        current: 1,
-        total: 0,
-        fileName: 'project.yrp',
-        message: '正在拉取家谱主档案数据…',
-      });
-      setRestoringDir(rp.dir);
-      unlisten = await listenWebdavPullProgress((p) => {
-        setPullProgress(p);
-      });
-      const res = await restoreProjectFromCloud(rp.dir, parentDir, targetName);
-      setShowCloudModal(false);
-      showCustomAlert(`成功从云端恢复家谱“${targetName}”（包含 ${res.media} 个媒体文件）`);
-      navigate('/tree');
-    } catch (err: any) {
-      if (err?.message === 'PASSWORD_REQUIRED_OR_INCORRECT' && err.workspacePath) {
-        setShowCloudModal(false);
-        setPendingOpenPath(err.workspacePath);
-        setUnlockPassword('');
-        setUnlockError('');
-        setShowPasswordModal(true);
-      } else {
-        showCustomAlert(`从云端恢复家谱失败: ${err?.message || err}`);
-      }
-    } finally {
-      unlisten?.();
-      setRestoringDir('');
-      setRestoringName('');
-    }
-  };
 
   // 打开随软件发布的示例家谱
   const handleOpenSample = async () => {
@@ -875,14 +759,6 @@ export default function WelcomePage() {
                 <span>📜</span>
                 <span>打开 YRJ 档案</span>
               </button>
-              <button
-                className="welcome-btn-open"
-                onClick={handleOpenCloud}
-                style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
-              >
-                <span>🌐</span>
-                <span>从云端获取</span>
-              </button>
               {showSampleButton && (
                 <button
                   className="welcome-btn-open"
@@ -913,7 +789,7 @@ export default function WelcomePage() {
                   <div className="viewer-hint viewer-hint-error">
                     无法获取家谱列表：{serverError}
                     <div style={{ marginTop: '8px', fontSize: '12px' }}>
-                      请确认服务器数据目录可访问（桌面端「多设备同步」使用同一目录）。
+                      请确认服务器数据目录可访问。
                     </div>
                   </div>
                 ) : serverLoading ? (
@@ -1338,245 +1214,6 @@ export default function WelcomePage() {
               }}>
                 确认创建
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 从云端获取 / 恢复家谱模态框 */}
-      {showCloudModal && (
-        <div className="modal-overlay" onClick={() => !restoringDir && setShowCloudModal(false)}>
-          <div
-            className="modal animate-scale-in"
-            style={{
-              maxWidth: '520px',
-              width: '90%',
-              position: 'relative',
-              overflow: 'hidden',
-              minHeight: restoringDir ? '340px' : undefined,
-              transition: 'min-height 0.2s ease',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            {restoringDir && (
-              <div className="saveas-loading-overlay" role="status" aria-live="polite">
-                <div className="saveas-loading-inner">
-                  <div className="saveas-loading-emblem" aria-hidden="true">
-                    <img src="/week-logo.png" alt="" className="saveas-loading-logo" draggable={false} />
-                  </div>
-
-                  <div className="saveas-loading-title">
-                    正在从云端拉取「{restoringName || restoringDir}」
-                  </div>
-
-                  {pullProgress.fileName && (
-                    <p className="saveas-loading-file" title={pullProgress.fileName}>
-                      {pullProgress.fileName}
-                    </p>
-                  )}
-
-                  <div className="saveas-loading-stage-line">
-                    <span className="route-loading-spinner" aria-hidden="true" />
-                    <span className="saveas-loading-stage">{pullProgress.message}</span>
-                  </div>
-
-                  <div className="saveas-loading-track" aria-hidden="true">
-                    <span className="saveas-loading-bar" />
-                  </div>
-
-                  <p className="saveas-loading-hint">
-                    已用 {pullElapsed} 秒 · 档案包含较多照片、音频时，拉取需要一些时间，请稍候
-                  </p>
-                </div>
-              </div>
-            )}
-            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0 }}>从云端获取家谱</h3>
-              <button
-                type="button"
-                className="modal-close-icon-btn"
-                disabled={!!restoringDir}
-                onClick={() => setShowCloudModal(false)}
-                title="关闭"
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="10"></circle>
-                  <line x1="15" y1="9" x2="9" y2="15"></line>
-                  <line x1="9" y1="9" x2="15" y2="15"></line>
-                </svg>
-              </button>
-            </div>
-            <div className="modal-body" style={{ maxHeight: '420px', overflowY: 'auto' }}>
-              {isCloudDisabled ? (
-                <div style={{ textAlign: 'center', padding: '28px 16px', color: 'var(--color-text-secondary)' }}>
-                  <div style={{ fontSize: '32px', marginBottom: '10px' }}>🔒</div>
-                  <div style={{ fontSize: '15px', fontWeight: 600, color: 'var(--color-text-primary)', marginBottom: '8px' }}>
-                    云同步功能当前已停用
-                  </div>
-                  <div style={{ fontSize: '13px', color: 'var(--color-text-tertiary)', lineHeight: '1.6', marginBottom: '20px' }}>
-                    本机已保存 WebDAV 配置（{cloudSyncConfig.username}），但设置中的多设备云同步总开关处于关闭状态。
-                  </div>
-                  <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={async () => {
-                        const updated = saveSyncSettings({ enabled: true });
-                        setCloudSyncConfig(updated);
-                        setIsCloudDisabled(false);
-                        await loadCloudList(updated);
-                      }}
-                    >
-                      立即启用并连接
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setIsCloudDisabled(false);
-                        setShowCloudConfig(true);
-                      }}
-                    >
-                      检查配置
-                    </button>
-                  </div>
-                </div>
-              ) : showCloudConfig ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', margin: 0 }}>
-                    填写 WebDAV 云盘服务地址与应用密码，换电脑也能轻松拉取：
-                  </p>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">服务地址</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="https://your-webdav.com/webdav/"
-                      value={cloudSyncConfig.server}
-                      onChange={(e) => setCloudSyncConfig({ ...cloudSyncConfig, server: e.target.value })}
-                    />
-                  </div>
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">云端根目录</label>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="yiranji"
-                      value={cloudSyncConfig.remoteRoot}
-                      onChange={(e) => setCloudSyncConfig({ ...cloudSyncConfig, remoteRoot: e.target.value })}
-                    />
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label className="form-label">账号</label>
-                      <input
-                        type="text"
-                        className="form-input"
-                        placeholder="登录邮箱/用户名"
-                        value={cloudSyncConfig.username}
-                        onChange={(e) => setCloudSyncConfig({ ...cloudSyncConfig, username: e.target.value })}
-                      />
-                    </div>
-                    <div className="form-group" style={{ marginBottom: 0 }}>
-                      <label className="form-label">应用密码</label>
-                      <input
-                        type="password"
-                        className="form-input"
-                        placeholder="应用专用密码"
-                        value={cloudSyncConfig.password}
-                        onChange={(e) => setCloudSyncConfig({ ...cloudSyncConfig, password: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  {cloudError && (
-                    <div style={{ color: 'var(--color-danger)', fontSize: '12px', marginTop: '4px' }}>
-                      {cloudError}
-                    </div>
-                  )}
-                </div>
-              ) : cloudLoading ? (
-                <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--color-text-secondary)' }}>
-                  <span className="btn-spinner" style={{ width: '18px', height: '18px', marginRight: '8px' }} />
-                  正在连接云端读取家谱列表…
-                </div>
-              ) : cloudError ? (
-                <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--color-danger)' }}>
-                  <p style={{ marginBottom: '12px' }}>读取云端家谱失败：{cloudError}</p>
-                  <button className="btn btn-secondary btn-sm" onClick={() => loadCloudList()}>
-                    重试
-                  </button>
-                </div>
-              ) : cloudProjects.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '36px 0', color: 'var(--color-text-tertiary)' }}>
-                  云端尚未备份过任何家谱
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {cloudProjects.map((rp) => (
-                    <div
-                      key={rp.dir}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '12px 14px',
-                        border: '1px solid var(--color-border-light)',
-                        borderRadius: 'var(--radius-md)',
-                        backgroundColor: 'var(--color-bg-secondary)',
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1, marginRight: '12px' }}>
-                        <div style={{ fontSize: '14.5px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                          {rp.familyName || rp.dir}
-                        </div>
-                        <div style={{ fontSize: '12px', color: 'var(--color-text-tertiary)', marginTop: '4px' }}>
-                          云端版本：{formatSyncTime(rp.projectUpdatedAt || rp.updatedAt)} · 来自 {rp.device || '未知设备'}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        disabled={!!restoringDir}
-                        onClick={() => handleRestoreProject(rp)}
-                      >
-                        {restoringDir === rp.dir ? '正在拉取…' : '拉取到本机'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="modal-footer" style={showCloudConfig ? { gap: '12px' } : { justifyContent: 'center' }}>
-              {showCloudConfig ? (
-                <>
-                  {isSyncConfigured(getSyncSettings()) && (
-                    <button
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        setShowCloudConfig(false);
-                        const curSync = getSyncSettings();
-                        if (!curSync.enabled) {
-                          setIsCloudDisabled(true);
-                        }
-                      }}
-                    >
-                      返回
-                    </button>
-                  )}
-                  <button className="btn btn-primary" onClick={handleSaveCloudConfig}>
-                    保存并连接云端
-                  </button>
-                </>
-              ) : !isCloudDisabled ? (
-                <button
-                  type="button"
-                  className="welcome-cloud-text-btn"
-                  onClick={() => { setShowCloudConfig(true); setCloudError(''); }}
-                >
-                  <span>⚙️</span>
-                  <span>WebDAV 设置</span>
-                </button>
-              ) : null}
             </div>
           </div>
         </div>

@@ -3,8 +3,9 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFamilyStore } from '../store/familyStore';
 import { isTauri, openUrl } from '../utils/tauri';
 import { sha256, grantWebUnlock, webUnlockScope, revokeWebUnlock, SKIP_AUTO_OPEN_KEY } from '../utils';
-import { formatSyncTime, getSyncSettings } from '../utils/cloudSync';
-import type { RemoteSyncMeta } from '../utils/tauri';
+import { recordAuditLog } from '../utils/auditLog';
+import { formatCleanupBytes } from '../utils/mediaCleanup';
+import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { exportTreeImage, type RenderScale } from '../utils/imageExport';
 import { exportTreeGraphHtml } from '../utils/htmlGraphExport';
 import { exportTreeHtml } from '../utils/htmlExport';
@@ -25,18 +26,14 @@ export default function MainLayout() {
     saveCurrentProject,
     saveProjectAs,
     closeProject,
-    checkRemoteUpdate,
-    syncPullFromCloud,
     serverTarget,
     webLocked,
     setWebLocked,
   } = useFamilyStore();
+  const cleanup = useMediaCleanupStore();
   const navigate = useNavigate();
   const location = useLocation();
 
-  // 云端有更新时的顶部提示条
-  const [remoteBanner, setRemoteBanner] = useState<RemoteSyncMeta | null>(null);
-  const [pulling, setPulling] = useState(false);
   const [showWebNotice, setShowWebNotice] = useState(false);
 
   // 只读解锁弹窗
@@ -88,43 +85,6 @@ export default function MainLayout() {
   };
 
   const familyName = project?.meta.familyName || '家谱';
-
-  // 进入档案时检查云端是否有更新（仅开启云同步时执行，失败静默）
-  useEffect(() => {
-    let cancelled = false;
-    setRemoteBanner(null);
-    if (!project?.meta.syncKey || !currentFilePath) return;
-    const settings = getSyncSettings();
-    if (!settings.enabled || !settings.autoCheck) return;
-    (async () => {
-      try {
-        const meta = await checkRemoteUpdate();
-        if (!cancelled && meta) setRemoteBanner(meta);
-      } catch {
-        // 忽略：离线或服务不可用时不打扰
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.meta.syncKey, currentFilePath]);
-
-  const handlePullFromBanner = async () => {
-    setPulling(true);
-    try {
-      const report = await syncPullFromCloud();
-      setRemoteBanner(null);
-      setToast({
-        text: `已同步云端更新：新增媒体 ${report.downloadedMedia} 个${report.backupPath ? '，原档案已备份' : ''}`,
-        type: 'success',
-      });
-    } catch (err: any) {
-      setToast({ text: `拉取失败：${err?.message || err}`, type: 'error' });
-    } finally {
-      setPulling(false);
-    }
-  };
 
   // 若当前不在家谱树页面，先切换过去并等待画布挂载完成
   const ensureTreeCanvas = useCallback(async () => {
@@ -227,13 +187,24 @@ export default function MainLayout() {
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
       setToast({ text: '已解锁，现在可以编辑并保存档案（4 小时内刷新无需重新解锁）。', type: 'success' });
+      void recordAuditLog('解锁编辑', `输入保护密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
+        serverTarget,
+        workspacePath: currentFilePath,
+        familyName: project.meta.familyName,
+      });
     } finally {
       setUnlocking(false);
     }
   };
 
   // 退出登录：保存未提交修改、清除本档案的网页解锁状态并返回欢迎页
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    const ctx = {
+      serverTarget,
+      workspacePath: currentFilePath,
+      familyName: project?.meta.familyName,
+    };
+    await recordAuditLog('退出登录', `退出家谱「${project?.meta.familyName || '家谱'}」`, ctx);
     revokeWebUnlock(webUnlockScope(project?.meta.familyName, serverTarget?.name));
     try {
       sessionStorage.setItem(SKIP_AUTO_OPEN_KEY, '1');
@@ -372,33 +343,50 @@ export default function MainLayout() {
             </button>
           </div>
         )}
-        {remoteBanner && (
-          <div className="sync-banner">
-            <span className="sync-banner-icon">☁️</span>
-            <div className="sync-banner-text">
-              云端有更新的版本（{formatSyncTime(remoteBanner.updatedAt)} 来自 {remoteBanner.device}）
-            </div>
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={handlePullFromBanner}
-              disabled={pulling}
-            >
-              {pulling ? '⏳ 拉取中…' : '立即拉取'}
-            </button>
-            <button
-              className="sync-banner-close"
-              onClick={() => setRemoteBanner(null)}
-              aria-label="关闭"
-            >
-              ✕
-            </button>
-          </div>
-        )}
         <Outlet />
       </main>
 
       {/* 媒体文件导入进度浮层 */}
       <MediaImportProgress />
+
+      {/* 无用媒体后台清理进度浮层（切换页面后仍持续显示） */}
+      {cleanup.status !== 'idle' &&
+        (cleanup.status === 'running' ||
+          (!!serverTarget && cleanup.targetKey === `${serverTarget.kind}:${serverTarget.name}`)) && (
+        <div
+          className={`cleanup-bg-pill ${cleanup.status}`}
+          title={cleanup.message}
+          onClick={() => {
+            if (!webLocked) navigate('/settings#cleanup-section');
+          }}
+        >
+          {cleanup.status === 'running' ? (
+            <span className="cleanup-bg-spinner" aria-hidden="true" />
+          ) : (
+            <span className="cleanup-bg-icon">{cleanup.status === 'done' ? '✓' : '!'}</span>
+          )}
+          <span className="cleanup-bg-text">
+            {cleanup.status === 'running'
+              ? `后台清理无用媒体中${cleanup.orphanFiles > 0 ? ` ${cleanup.processedFiles}/${cleanup.orphanFiles}` : '…'}`
+              : cleanup.status === 'done'
+                ? `无用媒体清理完成：删除 ${cleanup.deletedFiles} 个${cleanup.deletedBytes > 0 ? `（${formatCleanupBytes(cleanup.deletedBytes)}）` : ''}`
+                : `无用媒体清理失败：${cleanup.error || '请到软件设置查看'}`}
+          </span>
+          {cleanup.status !== 'running' && (
+            <button
+              type="button"
+              className="cleanup-bg-close"
+              aria-label="关闭"
+              onClick={(e) => {
+                e.stopPropagation();
+                cleanup.reset();
+              }}
+            >
+              ✕
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 旧版档案升级提示（断过关系才会弹） */}
       <DataMigrationDialog />
@@ -511,7 +499,7 @@ export default function MainLayout() {
                 1. <strong>在线编辑</strong>：网页版支持新建、编辑人员与上传照片，点击侧边栏「保存档案」会<strong>直接保存回服务器</strong>，刷新或其他设备打开即可看到。
               </p>
               <p style={{ margin: '0 0 10px 0' }}>
-                2. <strong>与桌面版互通</strong>：服务器档案目录同时支持桌面版「软件设置 → 多设备同步（WebDAV）」，两端修改互相同步（WebDAV 地址与账号请向管理员索取）。
+                2. <strong>服务器档案</strong>：当前家谱的工程数据、照片等媒体、操作日志都保存在服务器数据目录中；在「软件设置 → 高级设置」可清理无用的照片等媒体、查看操作日志。
               </p>
               <p style={{ margin: '0 0 10px 0' }}>
                 3. <strong>自动加载</strong>：打开网页时系统会自动加载服务器上最新的家谱档案。

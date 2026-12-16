@@ -7,6 +7,7 @@ import {
   getAppPrefs,
   saveAppPrefs,
 } from './appSettings';
+import { isTauri } from './tauri';
 
 export type { AppPrefs, TreeLayoutMode };
 export { getAppPrefs, saveAppPrefs };
@@ -73,6 +74,25 @@ export function resetSampleEntry() {
   const prefs = { ...getAppPrefs() };
   delete prefs.sampleDismissedVersion;
   saveAppPrefs(prefs);
+}
+
+/** 读取操作日志的修改人署名（未设置时使用默认署名） */
+export function getOperatorName(): string {
+  const saved = (getAppPrefs().operatorName || '').trim();
+  return saved || (isTauri() ? '桌面用户' : '网页用户');
+}
+
+/** 设置操作日志的修改人署名；传空字符串恢复默认署名 */
+export function setOperatorName(name: string): string {
+  const trimmed = name.trim().slice(0, 30);
+  const prefs = { ...getAppPrefs() };
+  if (trimmed) {
+    prefs.operatorName = trimmed;
+  } else {
+    delete prefs.operatorName;
+  }
+  saveAppPrefs(prefs);
+  return getOperatorName();
 }
 
 /** 设置是否在首页显示示例家谱按钮 */
