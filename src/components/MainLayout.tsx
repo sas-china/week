@@ -54,6 +54,13 @@ export default function MainLayout() {
   // 未登录（只读锁定）或已退出登录时，整个家谱导出不可使用
   const exportLocked = webLocked || loggedOut;
 
+  // 打开解锁密码弹窗（每次打开重置输入与错误提示）
+  const openUnlockDialog = useCallback(() => {
+    setUnlockPwd('');
+    setUnlockErr('');
+    setUnlockOpen(true);
+  }, []);
+
   // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
   useEffect(() => {
     if (webLocked && location.pathname === '/settings') {
@@ -133,15 +140,14 @@ export default function MainLayout() {
     return null;
   }
 
-  // 家谱导出入口：未登录或已退出登录时整体锁定，仅提示先解锁登录
+  // 家谱导出入口：未登录或已退出登录时整体锁定；只读锁定直接弹出解锁密码弹窗
   const handleOpenExport = () => {
     if (exportLocked) {
-      setToast({
-        text: webLocked
-          ? '只读浏览模式下暂不能使用家谱导出，请先输入保护密码解锁登录。'
-          : '已退出登录，暂不能使用家谱导出，请先返回首页重新进入家谱。',
-        type: 'error',
-      });
+      if (webLocked) {
+        openUnlockDialog();
+      } else {
+        setToast({ text: '已退出登录，暂不能使用家谱导出，请先返回首页重新进入家谱。', type: 'error' });
+      }
       return;
     }
     setSaveAsOpen(true);
@@ -291,10 +297,8 @@ export default function MainLayout() {
             <button
               type="button"
               className="sidebar-nav-item nav-item-settings nav-item-locked"
-              title="只读模式下暂不能进入软件设置，请先解锁编辑"
-              onClick={() =>
-                setToast({ text: '只读模式下暂不能进入软件设置，请先输入密码解锁编辑。', type: 'error' })
-              }
+              title="只读模式下暂不能进入软件设置，请先输入保护密码解锁登录"
+              onClick={openUnlockDialog}
             >
               <span className="nav-icon">⚙️</span>
               <span>软件设置</span>
@@ -375,7 +379,7 @@ export default function MainLayout() {
             <div className="web-lock-banner-text">
               只读浏览模式：该家谱设置了保护密码，输入密码后才能编辑与保存
             </div>
-            <button className="btn btn-primary btn-sm" onClick={() => setUnlockOpen(true)}>
+            <button className="btn btn-primary btn-sm" onClick={openUnlockDialog}>
               输入密码解锁编辑
             </button>
           </div>
