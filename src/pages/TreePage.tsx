@@ -2654,16 +2654,28 @@ function TreePageContent() {
       setPerspectiveQuery('');
       // 等布局按新主视角重算完，再把视图平滑移到该成员身上
       window.setTimeout(() => {
+        // 手机屏幕较窄，切换主视角后保持整棵树完整显示，避免放大到溢出屏幕
+        if (window.matchMedia('(max-width: 768px)').matches) {
+          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
+          return;
+        }
         const node = getNodes().find((n) => n.id === personId);
         if (node) {
           setCenter(node.position.x, node.position.y, { zoom: ENTRY_FOCUS_ZOOM, duration: 600 });
         }
       }, 80);
     },
-    [setDefaultPerspective, getNodes, setCenter]
+    [setDefaultPerspective, getNodes, setCenter, fitView]
   );
 
   const focusPerspective = useCallback(() => {
+    // 手机端定位主视角同样不放大裁切，保持整棵树完整可见
+    if (window.matchMedia('(max-width: 768px)').matches) {
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
+      return;
+    }
     const perspectiveId = project?.meta.defaultPerspectiveId;
     const focusNode = getNodes().find((n) => n.id === perspectiveId);
     if (focusNode) {
