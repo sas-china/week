@@ -178,6 +178,18 @@ export function grantWebUnlock(scope: string): void {
   }
 }
 
+/** 清除解锁状态（退出登录时调用，再次打开需重新输入保护密码） */
+export function revokeWebUnlock(scope: string): void {
+  try {
+    localStorage.removeItem(WEB_UNLOCK_KEY_PREFIX + scope);
+  } catch {
+    // 存储不可用时忽略
+  }
+}
+
+/** 退出登录后跳回首页时跳过「自动加载最新家谱」的一次性标记 */
+export const SKIP_AUTO_OPEN_KEY = 'yrj_skip_auto_open_once';
+
 /** 当前范围是否处于有效解锁期内 */
 export function hasWebUnlock(scope: string): boolean {
   try {

@@ -2,7 +2,7 @@ import { Outlet, NavLink, useNavigate } from 'react-router-dom';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFamilyStore } from '../store/familyStore';
 import { isTauri, openUrl } from '../utils/tauri';
-import { sha256, grantWebUnlock, webUnlockScope } from '../utils';
+import { sha256, grantWebUnlock, webUnlockScope, revokeWebUnlock, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { formatSyncTime, getSyncSettings } from '../utils/cloudSync';
 import type { RemoteSyncMeta } from '../utils/tauri';
 import { exportTreeImage, type RenderScale } from '../utils/imageExport';
@@ -11,7 +11,7 @@ import { exportTreeHtml } from '../utils/htmlExport';
 import { exportFamilyBook, BOOK_STYLE_INFO, type BookLayoutStyle } from '../utils/bookExport';
 import { waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
-import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
+import SaveAsDialog, { type NotifyFn, type HtmlExportStyle, type ExportCategory } from './SaveAsDialog';
 import DataMigrationDialog from './DataMigrationDialog';
 import './MainLayout.css';
 
@@ -44,10 +44,25 @@ export default function MainLayout() {
   const [unlockErr, setUnlockErr] = useState('');
   const [unlocking, setUnlocking] = useState(false);
 
-  // 另存为弹窗与结果通知（toast）
+  // 数据导出弹窗与结果通知（toast）
   const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [exportCategory, setExportCategory] = useState<ExportCategory | undefined>(undefined);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  // 退出登录确认弹窗
+  const [logoutOpen, setLogoutOpen] = useState(false);
+
+  // 软件设置 → 数据导出：页面内通过事件请求打开导出弹窗并预选类别
+  useEffect(() => {
+    const onOpenExport = (e: Event) => {
+      const detail = (e as CustomEvent<{ category?: ExportCategory }>).detail;
+      setExportCategory(detail?.category);
+      setSaveAsOpen(true);
+    };
+    window.addEventListener('week:open-export', onOpenExport);
+    return () => window.removeEventListener('week:open-export', onOpenExport);
+  }, []);
 
   useEffect(() => {
     if (toast) {
@@ -129,11 +144,14 @@ export default function MainLayout() {
     [familyName]
   );
 
-  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式）：生成可打印的族谱书册单文件
+  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式）：生成 A4 分页 PDF 书册
   const handleExportBook = useCallback(
-    async (style: BookLayoutStyle, options?: { includePlaceholders?: boolean }) => {
+    async (
+      style: BookLayoutStyle,
+      options?: { includePlaceholders?: boolean; onProgress?: (stage: string) => void }
+    ) => {
       const label = BOOK_STYLE_INFO[style].label;
-      return exportFamilyBook(style, `${familyName}-族谱-${label}.html`, options);
+      return exportFamilyBook(style, `${familyName}-族谱-${label}.pdf`, options);
     },
     [familyName]
   );
@@ -165,7 +183,7 @@ export default function MainLayout() {
             ? '档案已成功保存！'
             : serverTarget
               ? `已保存到服务器档案「${serverTarget.name}」！`
-              : '已保存到浏览器缓存；如需同步到服务器，请用「数据导出 → YRJ 档案」导出后上传。',
+              : '已保存到浏览器缓存；如需同步到服务器，请用「软件设置 → 数据导出 → YRJ 档案」导出后上传。',
           'success'
         );
       }
@@ -173,10 +191,6 @@ export default function MainLayout() {
       console.error('保存档案失败:', err);
       notify(`保存档案失败：${(err as Error)?.message || '未知错误'}`, 'error');
     }
-  };
-
-  const handleSaveAs = () => {
-    setSaveAsOpen(true);
   };
 
   const closeUnlockDialog = () => {
@@ -209,7 +223,15 @@ export default function MainLayout() {
     }
   };
 
-  const handleClose = () => {
+  // 退出登录：保存未提交修改、清除本档案的网页解锁状态并返回欢迎页
+  const handleLogout = () => {
+    revokeWebUnlock(webUnlockScope(project?.meta.familyName, serverTarget?.name));
+    try {
+      sessionStorage.setItem(SKIP_AUTO_OPEN_KEY, '1');
+    } catch {
+      // 存储不可用时忽略
+    }
+    setLogoutOpen(false);
     closeProject();
     navigate('/');
   };
@@ -248,6 +270,13 @@ export default function MainLayout() {
             <span>人员列表</span>
           </NavLink>
 
+          <button className="sidebar-nav-item nav-item-save" onClick={handleSave}>
+            <span className="nav-icon">💾</span>
+            <span>保存档案</span>
+          </button>
+
+          <hr className="divider" style={{ margin: '8px 12px' }} />
+
           <NavLink
             to="/settings"
             className={({ isActive }) =>
@@ -258,22 +287,10 @@ export default function MainLayout() {
             <span>软件设置</span>
           </NavLink>
 
-          <hr className="divider" style={{ margin: '8px 12px' }} />
-
-          <button className="sidebar-nav-item nav-item-save" onClick={handleSave}>
-            <span className="nav-icon">💾</span>
-            <span>保存档案</span>
-          </button>
-
-          {/* 数据导出：桌面版弹原生保存对话框，网页版直接下载文件 */}
-          <button className="sidebar-nav-item nav-item-saveas" onClick={handleSaveAs}>
-            <span className="nav-icon">📤</span>
-            <span>数据导出</span>
-          </button>
-
-          <button className="sidebar-nav-item nav-item-home" onClick={handleClose}>
-            <span className="nav-icon">🏠</span>
-            <span>返回首页</span>
+          {/* 退出登录：保存当前档案并返回欢迎页（数据导出已移至软件设置内） */}
+          <button className="sidebar-nav-item nav-item-home" onClick={() => setLogoutOpen(true)}>
+            <span className="nav-icon">🚪</span>
+            <span>退出登录</span>
           </button>
         </nav>
 
@@ -367,6 +384,7 @@ export default function MainLayout() {
       <SaveAsDialog
         open={saveAsOpen}
         familyName={familyName}
+        initialCategory={exportCategory}
         onClose={() => setSaveAsOpen(false)}
         onExportYrj={saveProjectAs}
         onExportImage={handleExportImage}
@@ -433,6 +451,30 @@ export default function MainLayout() {
         </div>
       )}
 
+      {/* 退出登录确认弹窗 */}
+      {logoutOpen && (
+        <div className="custom-dialog-overlay" onClick={() => setLogoutOpen(false)}>
+          <div className="custom-dialog-box animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '380px' }}>
+            <div className="custom-dialog-header">
+              <span className="custom-dialog-icon">🚪</span>
+              <span className="custom-dialog-title">退出登录</span>
+            </div>
+            <div className="custom-dialog-message" style={{ textAlign: 'left', lineHeight: 1.6, fontSize: '13.5px' }}>
+              将自动保存未提交的修改并退出当前家谱，返回欢迎页
+              {project?.meta.passwordHash ? '；该家谱设置了保护密码，再次进入需重新解锁' : ''}。
+            </div>
+            <div className="custom-dialog-buttons">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setLogoutOpen(false)}>
+                取消
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleLogout}>
+                退出登录
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* 网页版数据保存说明弹窗 */}
       {showWebNotice && (
         <div className="custom-dialog-overlay" onClick={() => setShowWebNotice(false)}>
@@ -448,8 +490,20 @@ export default function MainLayout() {
               <p style={{ margin: '0 0 10px 0' }}>
                 2. <strong>与桌面版互通</strong>：服务器档案目录同时支持桌面版「软件设置 → 多设备同步（WebDAV）」，两端修改互相同步（WebDAV 地址与账号请向管理员索取）。
               </p>
-              <p style={{ margin: 0 }}>
+              <p style={{ margin: '0 0 10px 0' }}>
                 3. <strong>自动加载</strong>：打开网页时系统会自动加载服务器上最新的家谱档案。
+              </p>
+              <p style={{ margin: 0 }}>
+                4. <strong>开源仓库</strong>：
+                <a
+                  href="https://github.com/zhousai20/week"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: 'var(--color-accent)', wordBreak: 'break-all' }}
+                >
+                  github.com/zhousai20/week
+                </a>
+                ，欢迎 Star 与反馈问题。
               </p>
             </div>
             <div className="custom-dialog-buttons">

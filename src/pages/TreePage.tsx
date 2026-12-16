@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   ReactFlow,
   Controls,
-  MiniMap,
   useNodesState,
   useEdgesState,
   type Node,
@@ -44,6 +43,7 @@ import {
   type TreeLayoutMode,
 } from '../utils/appPrefs';
 import { type Person, getAdoptiveFathers, getAdoptiveMothers } from '../types';
+import TreeOverviewMap from '../components/TreeOverviewMap';
 import './TreePage.css';
 
 // ==================== 进入页面时的开场视口动画参数 ====================
@@ -2942,11 +2942,7 @@ function TreePageContent() {
           nodeOrigin={[0.5, 0.5]}
         >
           <Controls />
-          <MiniMap
-            nodeStrokeColor="oklch(80% 0.01 65)"
-            nodeColor="oklch(95% 0.01 65)"
-            nodeBorderRadius={8}
-          />
+          <TreeOverviewMap />
           {showCoordinates && (
             <Background variant={BackgroundVariant.Lines} gap={50} size={1} color="rgba(0,0,0,0.06)" />
           )}

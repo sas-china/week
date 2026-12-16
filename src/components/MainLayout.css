@@ -157,13 +157,13 @@
   padding: var(--space-2);
   border-radius: var(--radius-md);
   transition: all var(--transition-fast);
-  color: #ef4444;
-  opacity: 0.85;
+  color: #bdbdbd;
+  opacity: 1;
 }
 
 .sidebar-web-notice-btn:hover {
   background-color: var(--color-bg-hover);
-  opacity: 1;
+  color: #8f8f8f;
   transform: scale(1.08);
 }
 

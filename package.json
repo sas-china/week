@@ -29,6 +29,8 @@
     "@xyflow/react": "^12.11.1",
     "dagre": "^0.8.5",
     "html-to-image": "^1.11.13",
+    "html2canvas-pro": "^2.5.0",
+    "jspdf": "^4.2.1",
     "jszip": "^3.10.1",
     "lunar-javascript": "^1.7.7",
     "react": "^19.2.7",
