@@ -186,6 +186,8 @@ function mimeFromFileName(fileName: string): string {
       return 'text/html;charset=utf-8';
     case 'json':
       return 'application/json;charset=utf-8';
+    case 'pdf':
+      return 'application/pdf';
     default:
       return 'application/octet-stream';
   }

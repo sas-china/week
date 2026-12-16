@@ -19,7 +19,7 @@ import { getSyncSettings, saveSyncSettings, isSyncConfigured, formatSyncTime } f
 import { fetchServerProjects, loadServerProject, type ServerProjectEntry } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
-import { grantWebUnlock, hasWebUnlock, webUnlockScope } from '../utils';
+import { grantWebUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { beginProjectLoad, endProjectLoad } from '../store/projectLoadingStore';
 import type { FamilyProject } from '../types';
 import './WelcomePage.css';
@@ -186,6 +186,16 @@ export default function WelcomePage() {
   const autoOpenedRef = useRef(false);
   const tryAutoOpenLatest = async (list: ServerProjectEntry[]) => {
     if (autoOpenedRef.current || list.length === 0) return;
+    // 退出登录回到首页时跳过自动加载，停留在欢迎页由用户重新选择家谱
+    try {
+      if (sessionStorage.getItem(SKIP_AUTO_OPEN_KEY)) {
+        sessionStorage.removeItem(SKIP_AUTO_OPEN_KEY);
+        autoOpenedRef.current = true;
+        return;
+      }
+    } catch {
+      // 存储不可用时忽略
+    }
     autoOpenedRef.current = true;
     const latest = list[0];
     setViewerLoadingName(latest.title);
