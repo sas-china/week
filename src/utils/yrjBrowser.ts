@@ -15,10 +15,10 @@
 // 加密参数与 Rust 侧保持一致：PBKDF2-HMAC-SHA256，10000 轮，派生 256 位密钥。
 
 import type { FamilyProject } from '../types';
+import { yrjEncryptGcm } from './yrjCrypto';
 
 const MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x49, 0x00]; // "YIRANJI\0"
 const VERSION = 2;
-const PBKDF2_ITERATIONS = 10000;
 const HEADER_SIZE = 57;
 const YRP_MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x50, 0x00]; // "YIRANJP\0"
 
@@ -40,25 +40,6 @@ export function bytesToBase64(bytes: Uint8Array): string {
     );
   }
   return btoa(binary);
-}
-
-async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  const enc = new TextEncoder();
-  const baseKey = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, [
-    'deriveKey',
-  ]);
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt,
-      iterations: PBKDF2_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt']
-  );
 }
 
 /** 与 Rust project_file 模块一致：16 字节 YRP 文件头 + UTF-8 JSON。 */
@@ -116,8 +97,7 @@ export async function buildYrjBytes(
   header.set(salt, 13);
   header.set(iv, 45);
 
-  const key = await deriveKey(password, salt);
-  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, zipBytes);
+  const cipher = await yrjEncryptGcm(password, salt, iv, zipBytes);
   return concatBytes(header, new Uint8Array(cipher));
 }
 

@@ -11,13 +11,13 @@
 //     （sync.json 的 projectUpdatedAt 让桌面版同步时能检测到网页端的修改）
 
 import type { FamilyProject, Person } from '../types';
+import { yrjDecryptGcm } from './yrjCrypto';
 
 const DATA_BASE = '/data/';
 const MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x49, 0x00]; // "YIRANJI\0"
 const HEADER_SIZE = 57;
 const YRP_MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x50, 0x00]; // "YIRANJP\0"
 const YRP_HEADER_SIZE = 16;
-const PBKDF2_ITERATIONS = 10000;
 
 export type ServerTargetKind = 'file' | 'dir';
 
@@ -72,17 +72,6 @@ function encodeYrp(project: FamilyProject): Uint8Array {
   new DataView(out.buffer).setUint32(8, 1, true);
   out.set(json, YRP_HEADER_SIZE);
   return out;
-}
-
-async function deriveDecryptKey(password: string, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
-  const baseKey = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: PBKDF2_ITERATIONS, hash: 'SHA-256' },
-    baseKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['decrypt']
-  );
 }
 
 /** 把工程 JSON 中的媒体路径交给 resolve 改写（加载时→渲染 URL，保存时→包内路径） */
@@ -238,9 +227,8 @@ export async function unpackYrjBytes(bytes: Uint8Array<ArrayBuffer>, password?: 
     const salt = bytes.slice(13, 45);
     const iv = bytes.slice(45, 57);
     const cipher = bytes.slice(HEADER_SIZE);
-    const key = await deriveDecryptKey(password, salt);
     try {
-      zipBytes = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher));
+      zipBytes = await yrjDecryptGcm(password, salt, iv, cipher);
     } catch {
       throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
     }
@@ -520,4 +508,32 @@ export async function createServerProjectDir(project: FamilyProject, password?: 
   const target: ServerTarget = { kind: 'dir', name };
   await saveServerProject(target, project, password);
   return target;
+}
+
+/**
+ * 网页版导入本地 .yrj 档案：把原始档案字节上传到服务器数据目录
+ * （文件名与服务器已有档案重名时自动追加序号，如 周氏-2.yrj），返回保存目标。
+ */
+export async function saveYrjFileToServer(fileName: string, bytes: Uint8Array): Promise<ServerTarget> {
+  const base = sanitizeDirName(fileName.replace(/\.yrj$/i, ''));
+
+  let existingNames: string[] = [];
+  try {
+    const res = await fetch(DATA_BASE, { cache: 'no-store' });
+    if (res.ok) {
+      const list = (await res.json()) as Array<{ name?: string }>;
+      existingNames = list.map((item) => String(item?.name || '')).filter(Boolean);
+    }
+  } catch {
+    // 列目录失败时不阻塞上传，直接尝试使用基础文件名
+  }
+
+  const isTaken = (name: string) => existingNames.some((n) => n.toLowerCase() === name.toLowerCase());
+  let name = `${base}.yrj`;
+  for (let i = 2; isTaken(name) && i < 1000; i++) {
+    name = `${base}-${i}.yrj`;
+  }
+
+  await putBytes(DATA_BASE + encodeURIComponent(name), bytes);
+  return { kind: 'file', name };
 }
