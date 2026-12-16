@@ -24,18 +24,11 @@ import {
   unpackYrj,
   loadProjectFile,
   packToYrj,
-  createUniqueProjectWorkspace,
   resolveWorkspaceDir,
   writeBinaryFile,
-  webdavPush,
-  webdavPull,
-  webdavRemoteMeta,
-  type RemoteSyncMeta,
-  type SyncPushReport,
-  type SyncPullReport,
 } from '../utils/tauri';
 import { rebaseMediaPathsToWorkspace } from '../utils/projectPortable';
-import { getSyncSettings, isSyncConfigured, remoteDirFor, ensureSyncKey } from '../utils/cloudSync';
+import { recordAuditLog } from '../utils/auditLog';
 import { createServerProjectDir, type ServerTarget } from '../utils/serverViewer';
 import { saveRecentProjectsList } from '../utils/appSettings';
 import { migrateProjectData, type MigrationReport } from '../utils/dataMigration';
@@ -98,7 +91,7 @@ function scheduleServerAutoSave(get: () => FamilyStore) {
     serverAutoSaveTimer = null;
     const state = get();
     if (!state.project || !state.serverTarget || state.webLocked) return;
-    state.saveCurrentProject().catch((e) => {
+    state.saveCurrentProject({ silent: true }).catch((e) => {
       console.warn('自动保存到服务器失败:', e);
     });
   }, 1800);
@@ -143,17 +136,133 @@ function saveRecentProjects(projects: RecentProject[]) {
   saveRecentProjectsList(projects);
 }
 
-// ==================== Store 定义 ====================
+// ==================== 操作日志辅助 ====================
 
-/** 一键同步的结果，供界面提示用 */
-export interface QuickSyncResult {
-  action: 'push' | 'pull' | 'none';
-  uploadedMedia?: number;
-  skippedMedia?: number;
-  downloadedMedia?: number;
-  remoteAt?: string;
-  device?: string;
+function personDisplayName(p?: Person | null): string {
+  if (!p) return '未知成员';
+  const name = `${p.surname || ''}${p.givenName || ''}`.trim();
+  return name || '未命名成员';
 }
+
+function personNameById(project: FamilyProject, id?: string | null): string {
+  if (!id) return '无';
+  const p = project.persons[id];
+  return p ? personDisplayName(p) : '未知成员';
+}
+
+function genderLabel(g?: string): string {
+  if (g === 'male') return '男';
+  if (g === 'female') return '女';
+  return g ? '其他' : '未设置';
+}
+
+/** 记录一条操作日志（异步落盘，不阻塞界面） */
+function writeAudit(
+  get: () => FamilyStore,
+  action: string,
+  content: string,
+  targetOverride?: ServerTarget | null
+): void {
+  const s = get();
+  void recordAuditLog(action, content, {
+    serverTarget: targetOverride !== undefined ? targetOverride : s.serverTarget,
+    workspacePath: s.currentFilePath,
+    familyName: s.project?.meta.familyName,
+  });
+}
+
+function describeMediaArrayChange(
+  label: string,
+  beforeArr: Array<{ id?: string }>,
+  afterArr: Array<{ id?: string }>
+): string | null {
+  if (JSON.stringify(beforeArr) === JSON.stringify(afterArr)) return null;
+  const beforeIds = new Set(beforeArr.map((x) => x.id || ''));
+  const afterIds = new Set(afterArr.map((x) => x.id || ''));
+  let added = 0;
+  let removed = 0;
+  let updated = 0;
+  for (const item of afterArr) {
+    const id = item.id || '';
+    if (!beforeIds.has(id)) {
+      added++;
+    } else {
+      const old = beforeArr.find((y) => (y.id || '') === id);
+      if (old && JSON.stringify(old) !== JSON.stringify(item)) updated++;
+    }
+  }
+  for (const item of beforeArr) {
+    if (!afterIds.has(item.id || '')) removed++;
+  }
+  const parts: string[] = [];
+  if (added > 0) parts.push(`新增 ${added} 项`);
+  if (removed > 0) parts.push(`移除 ${removed} 项`);
+  if (updated > 0) parts.push(`修改 ${updated} 项`);
+  return parts.length > 0 ? `${label}${parts.join('、')}` : `${label}已更新`;
+}
+
+function describePersonChanges(before: Person, after: Person, updates: Partial<Person>): string[] {
+  const out: string[] = [];
+  const has = (k: keyof Person) => Object.prototype.hasOwnProperty.call(updates, k);
+
+  if (has('surname') || has('givenName')) {
+    const oldName = personDisplayName(before);
+    const newName = personDisplayName(after);
+    if (oldName !== newName) out.push(`姓名：${oldName} → ${newName}`);
+  }
+  if (has('gender') && before.gender !== after.gender) {
+    out.push(`性别：${genderLabel(before.gender)} → ${genderLabel(after.gender)}`);
+  }
+  if (has('isAlive') && before.isAlive !== after.isAlive) {
+    out.push(`状态：${before.isAlive ? '在世' : '已故'} → ${after.isAlive ? '在世' : '已故'}`);
+  }
+
+  const scalarFields: Array<{ key: string; label: string; get: (p: Person) => unknown }> = [
+    { key: 'birthDateSolar', label: '出生日期', get: (p) => p.birthDateSolar ?? '' },
+    { key: 'birthTimePrecision', label: '出生日期精度', get: (p) => p.birthTimePrecision ?? '' },
+    { key: 'deathDateSolar', label: '逝世日期', get: (p) => p.deathDateSolar ?? '' },
+    { key: 'deathTimePrecision', label: '逝世日期精度', get: (p) => p.deathTimePrecision ?? '' },
+    { key: 'birthPlace', label: '出生地', get: (p) => p.birthPlace ?? '' },
+    { key: 'residencePlace', label: '居住地', get: (p) => p.residencePlace ?? '' },
+    { key: 'bio', label: '个人简介', get: (p) => p.bio ?? '' },
+    { key: 'avatarPhotoDate', label: '头像拍摄日期', get: (p) => p.avatarPhotoDate ?? '' },
+    { key: 'avatarRectPhotoDate', label: '形象照拍摄日期', get: (p) => p.avatarRectPhotoDate ?? '' },
+    { key: 'birthDateLunar', label: '农历出生日期', get: (p) => JSON.stringify(p.birthDateLunar ?? null) },
+    { key: 'deathDateLunar', label: '农历逝世日期', get: (p) => JSON.stringify(p.deathDateLunar ?? null) },
+  ];
+  for (const f of scalarFields) {
+    if (!has(f.key as keyof Person)) continue;
+    if (String(f.get(before)) !== String(f.get(after))) out.push(`${f.label}已更新`);
+  }
+
+  if (has('avatar') && before.avatar !== after.avatar) {
+    out.push(after.avatar ? '更新头像' : '移除头像');
+  }
+  if (has('avatarRect') && before.avatarRect !== after.avatarRect) {
+    out.push(after.avatarRect ? '更新形象照' : '移除形象照');
+  }
+  if (has('photos')) {
+    const diff = describeMediaArrayChange('照片', before.photos || [], after.photos || []);
+    if (diff) out.push(diff);
+  }
+  if (has('audioFiles')) {
+    const diff = describeMediaArrayChange('音频', before.audioFiles || [], after.audioFiles || []);
+    if (diff) out.push(diff);
+  }
+  if (has('videoFiles')) {
+    const diff = describeMediaArrayChange('视频', before.videoFiles || [], after.videoFiles || []);
+    if (diff) out.push(diff);
+  }
+  if (has('relations') && JSON.stringify(before.relations) !== JSON.stringify(after.relations)) {
+    out.push('亲属关系已更新');
+  }
+  if (has('isDefaultPerspective') && before.isDefaultPerspective !== after.isDefaultPerspective) {
+    out.push(after.isDefaultPerspective ? '设为主视角' : '取消主视角');
+  }
+  return out;
+}
+
+// ==================== Store 定义 ====================
 
 interface FamilyStore {
   // 当前项目状态
@@ -197,31 +306,10 @@ interface FamilyStore {
   saveCustomLayout: (layout: Record<string, { x: number; y: number }>, mode?: TreeLayoutMode) => void;
   clearCustomLayout: (mode?: TreeLayoutMode) => void;
   closeProject: () => void;
-  saveCurrentProject: () => Promise<void>;
+  saveCurrentProject: (options?: { silent?: boolean }) => Promise<void>;
   saveProjectAs: (onProgress?: (stageText: string, fileName?: string) => void) => Promise<boolean>;
   /** 档案已整体迁移到新的工作区目录后，切换当前指向并刷新最近列表 */
   relocateProject: (newWorkspacePath: string) => Promise<void>;
-  /** 云同步：上传当前档案（只补传云端缺失的媒体） */
-  syncPushToCloud: () => Promise<SyncPushReport>;
-  /** 云同步：拉取云端档案（先自动备份本地 project.yrp） */
-  syncPullFromCloud: () => Promise<SyncPullReport>;
-  /**
-   * 一键同步：自动判断该上传还是该下载。
-   * - 云端比本机新 → 拉取
-   * - 本机比云端新 → 上传
-   * - 时间一致 → 什么都不做
-   */
-  quickSync: () => Promise<QuickSyncResult>;
-  /** 从云端某个家谱目录恢复到本机（新建工作区并打开），返回补下的媒体数量 */
-  restoreProjectFromCloud: (
-    remoteDir: string,
-    parentDir: string,
-    folderName: string
-  ) => Promise<{ media: number; workspacePath: string }>;
-  /** 检查云端是否有比本地更新的版本；无更新或未配置时返回 null */
-  checkRemoteUpdate: () => Promise<RemoteSyncMeta | null>;
-  /** 从磁盘重新载入当前工作区（同步后刷新界面用，保持 projectId 不变） */
-  reloadFromWorkspace: () => Promise<boolean>;
   loadRecentProjects: () => void;
   removeRecentProject: (projectId: string, filePath?: string) => void;
 
@@ -339,6 +427,18 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       recentProjects: filteredRecent.slice(0, 10),
     });
 
+    const targetText = serverTarget
+      ? `保存至服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`
+      : filePath
+        ? '保存至本地工作区'
+        : '保存至浏览器本地存储';
+    writeAudit(
+      get,
+      '新建家谱',
+      `新建家谱「${meta.familyName}」（${targetText}）${password ? '，已设置保护密码' : ''}`,
+      serverTarget
+    );
+
     return projectId;
   },
 
@@ -393,6 +493,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       recentProjects: filtered.slice(0, 10),
       dataMigrationReport: report.brokenRelations.length > 0 ? report : null,
     });
+    writeAudit(get, '打开家谱', `打开家谱「${project.meta.familyName}」`);
     return true;
   },
 
@@ -499,6 +600,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         recentProjects: filtered.slice(0, 10),
         dataMigrationReport: migrationReport.brokenRelations.length > 0 ? migrationReport : null,
       });
+      writeAudit(
+        get,
+        '打开家谱',
+        `打开家谱「${project.meta.familyName}」（工作区：${workspacePath}）${password ? '，已输入保护密码' : ''}`
+      );
       return true;
     } catch (err) {
       console.error('从工作区加载项目失败:', err);
@@ -607,18 +713,28 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     });
   },
 
-  saveCurrentProject: async () => {
+  saveCurrentProject: async (options?: { silent?: boolean }) => {
     const { currentProjectId, project, currentFilePath, serverTarget, projectPassword } = get();
     if (!currentProjectId || !project) return;
     const updated = {
       ...project,
       meta: { ...project.meta, updatedAt: new Date().toISOString() },
     };
+    const logSave = () => {
+      if (options?.silent) return;
+      const where = isTauri() && currentFilePath
+        ? '本地工作区'
+        : serverTarget
+          ? `服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`
+          : '浏览器本地存储';
+      writeAudit(get, '保存档案', `保存家谱「${updated.meta.familyName}」到${where}`);
+    };
 
     if (isTauri() && currentFilePath) {
       try {
         await saveProjectFile(currentFilePath, JSON.stringify(updated, null, 2));
         set({ project: updated, isDirty: false });
+        logSave();
       } catch (err) {
         console.error('保存工作区 project.yrp 失败:', err);
         throw err;
@@ -642,6 +758,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         }
       }
       set({ project: updated, isDirty: false });
+      logSave();
     }
   },
 
@@ -663,6 +780,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         const { exportYrjInBrowser } = await import('../utils/yrjBrowser');
         await exportYrjInBrowser(updated, defaultName, projectPassword || undefined);
         set({ project: updated, isDirty: false });
+        writeAudit(
+          get,
+          '导出 YRJ 档案',
+          `导出家谱「${updated.meta.familyName}」为 ${defaultName}${projectPassword ? '（加密）' : ''}`
+        );
         return true;
       } catch (err) {
         console.error('浏览器端打包导出 YRJ 失败:', err);
@@ -703,6 +825,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         project: updated,
         isDirty: false,
       });
+      writeAudit(
+        get,
+        '导出 YRJ 档案',
+        `导出家谱「${updated.meta.familyName}」为 ${exportFileName}${projectPassword ? '（加密）' : ''}`
+      );
       return true;
     } catch (err) {
       console.error('打包导出另存为 YRJ 失败:', err);
@@ -754,218 +881,6 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     }
   },
 
-  // ==================== 云同步（WebDAV） ====================
-
-  reloadFromWorkspace: async () => {
-    const { currentFilePath } = get();
-    if (!currentFilePath || !isTauri()) return false;
-
-    const loaded = await loadProjectFile(currentFilePath);
-    const migration = migrateProjectData(JSON.parse(loaded.json) as FamilyProject);
-    let project = migration.project;
-    const migrationReport = migration.report;
-    // 云端下来的档案，媒体路径是另一台电脑的绝对路径 → 重新指向本机 media/
-    project = rebaseMediaPathsToWorkspace(project, currentFilePath);
-    Object.values(project.persons || {}).forEach((person) => {
-      person.photos = person.photos || [];
-      person.audioFiles = person.audioFiles || [];
-      person.videoFiles = person.videoFiles || [];
-    });
-
-    if (migrationReport.brokenRelations.length > 0) {
-      try {
-        migrationReport.backupPath = await backupProjectFile(currentFilePath, migrationReport.fromVersion);
-      } catch (e) {
-        console.error('迁移前备份 project.yrp 失败:', e);
-      }
-    }
-
-    await saveProjectFile(currentFilePath, JSON.stringify(project, null, 2));
-    set({
-      project,
-      isDirty: false,
-      dataMigrationReport: migrationReport.brokenRelations.length > 0 ? migrationReport : null,
-      formatBackupPath: loaded.formatBackupPath,
-    });
-    return true;
-  },
-
-  syncPushToCloud: async () => {
-    const { project, currentFilePath } = get();
-    if (!project) throw new Error('请先打开一个家谱');
-    if (!currentFilePath) throw new Error('当前档案还没有保存到本地文件夹，请先保存');
-
-    const settings = getSyncSettings();
-    if (!isSyncConfigured(settings)) {
-      throw new Error('请先在「多设备同步」中填写 WebDAV 地址与账号');
-    }
-
-    const { key, created } = ensureSyncKey(project);
-    if (created) {
-      set({ project: { ...project, meta: { ...project.meta, syncKey: key } } });
-    }
-
-    // 后端直接读磁盘上的 project.yrp 上传，先确保它是最新状态
-    const latest = get().project!;
-    await saveProjectFile(currentFilePath, JSON.stringify(latest, null, 2));
-
-    return webdavPush(
-      settings.server,
-      settings.username,
-      settings.password,
-      remoteDirFor(settings, key),
-      currentFilePath
-    );
-  },
-
-  syncPullFromCloud: async () => {
-    const { project, currentFilePath } = get();
-    if (!project || !currentFilePath) {
-      throw new Error('当前档案还没有保存到本地文件夹，请先保存');
-    }
-
-    const settings = getSyncSettings();
-    if (!isSyncConfigured(settings)) {
-      throw new Error('请先在「多设备同步」中填写 WebDAV 地址与账号');
-    }
-
-    const { key } = ensureSyncKey(project);
-    const report = await webdavPull(
-      settings.server,
-      settings.username,
-      settings.password,
-      remoteDirFor(settings, key),
-      currentFilePath
-    );
-
-    await get().reloadFromWorkspace();
-
-    // 首次从别的设备同步时，云端档案可能还没有 syncKey —— 补上并写回，保证目录映射稳定
-    const after = get().project;
-    if (after && after.meta.syncKey !== key) {
-      const updated = { ...after, meta: { ...after.meta, syncKey: key } };
-      set({ project: updated });
-      await saveProjectFile(currentFilePath, JSON.stringify(updated, null, 2));
-    }
-
-    return report;
-  },
-
-  quickSync: async () => {
-    const { project, currentFilePath } = get();
-    if (!project) throw new Error('请先打开一个家谱');
-    if (!currentFilePath) throw new Error('当前档案还没有保存到本地文件夹，请先保存');
-
-    const settings = getSyncSettings();
-    if (!settings.enabled) {
-      throw new Error('请先在「软件设置 → 云同步」中勾选「启用云同步」');
-    }
-    if (!isSyncConfigured(settings)) {
-      throw new Error('请先在「多设备同步」中填写 WebDAV 地址与账号');
-    }
-
-    // 第一次同步时先把同步 ID 落盘，保证两台电脑落到同一个云端目录
-    const { key, created } = ensureSyncKey(project);
-    if (created) {
-      const withKey = { ...project, meta: { ...project.meta, syncKey: key } };
-      set({ project: withKey });
-      await saveProjectFile(currentFilePath, JSON.stringify(withKey, null, 2));
-    }
-
-    const meta = await webdavRemoteMeta(
-      settings.server,
-      settings.username,
-      settings.password,
-      remoteDirFor(settings, key)
-    );
-    const localAt = get().project?.meta.updatedAt || '';
-    const remoteAt = meta?.projectUpdatedAt || '';
-
-    if (remoteAt && remoteAt > localAt) {
-      // 直接拉取会覆盖尚未保存的编辑，先把选择权交回用户
-      if (get().isDirty) {
-        throw new Error('本机还有未保存的修改，请先「保存档案」再同步');
-      }
-      const report = await get().syncPullFromCloud();
-      return {
-        action: 'pull' as const,
-        downloadedMedia: report.downloadedMedia,
-        remoteAt: report.remote.updatedAt,
-        device: report.remote.device,
-      };
-    }
-
-    if (remoteAt && remoteAt === localAt) {
-      return {
-        action: 'none' as const,
-        remoteAt: meta?.updatedAt,
-        device: meta?.device,
-      };
-    }
-
-    const report = await get().syncPushToCloud();
-    return {
-      action: 'push' as const,
-      uploadedMedia: report.uploadedMedia,
-      skippedMedia: report.skippedMedia,
-    };
-  },
-
-  restoreProjectFromCloud: async (remoteDir, parentDir, folderName) => {
-    const settings = getSyncSettings();
-    if (!isSyncConfigured(settings)) {
-      throw new Error('请先在「多设备同步」中填写 WebDAV 地址与账号');
-    }
-
-    const workspacePath = await createUniqueProjectWorkspace(
-      parentDir,
-      folderName || '家谱'
-    );
-    const report = await webdavPull(
-      settings.server,
-      settings.username,
-      settings.password,
-      remoteDirFor(settings, remoteDir.split('/').filter(Boolean).pop() || ''),
-      workspacePath
-    );
-
-    // 绑定同步 ID：云端目录名就是这台家谱的 syncKey，之后两边才能对上
-    const key = remoteDir.split('/').filter(Boolean).pop() || '';
-    const loaded = await loadProjectFile(workspacePath);
-    const parsed = JSON.parse(loaded.json) as FamilyProject;
-    if (key && parsed.meta.syncKey !== key) {
-      parsed.meta.syncKey = key;
-      await saveProjectFile(workspacePath, JSON.stringify(parsed, null, 2));
-    }
-
-    const opened = await get().openProjectFromFile(workspacePath);
-    if (!opened) {
-      throw new Error(`云端档案已下载到 ${workspacePath}，但打开失败`);
-    }
-    return { media: report.downloadedMedia, workspacePath };
-  },
-
-  checkRemoteUpdate: async () => {
-    const { project } = get();
-    const settings = getSyncSettings();
-    if (!project?.meta.syncKey || !settings.enabled || !isSyncConfigured(settings)) return null;
-
-    try {
-      const meta = await webdavRemoteMeta(
-        settings.server,
-        settings.username,
-        settings.password,
-        remoteDirFor(settings, project.meta.syncKey)
-      );
-      if (!meta || !meta.projectUpdatedAt) return null;
-      const localAt = project.meta.updatedAt || '';
-      return meta.projectUpdatedAt > localAt ? meta : null;
-    } catch {
-      // 离线 / 服务不可用时静默失败，不打扰正常使用
-      return null;
-    }
-  },
-
   loadRecentProjects: () => {
     set({ recentProjects: getRecentProjects() });
   },
@@ -975,6 +890,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     const { project, currentProjectId, currentFilePath } = get();
     if (!project || !currentProjectId) return;
     
+    const prevMeta = project.meta;
     const updatedMeta = { ...project.meta, ...updates, updatedAt: new Date().toISOString() };
     const updatedProject = {
       ...project,
@@ -997,12 +913,27 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     });
     
     autoSave(get);
+
+    const metaChanges: string[] = [];
+    if (prevMeta.familyName !== updatedMeta.familyName) {
+      metaChanges.push(`家谱名称：「${prevMeta.familyName}」→「${updatedMeta.familyName}」`);
+    }
+    if (prevMeta.surname !== updatedMeta.surname) {
+      metaChanges.push(`姓氏：「${prevMeta.surname}」→「${updatedMeta.surname}」`);
+    }
+    if ((prevMeta.description || '') !== (updatedMeta.description || '')) {
+      metaChanges.push(updatedMeta.description ? '更新家谱简介' : '清空家谱简介');
+    }
+    if (metaChanges.length > 0) {
+      writeAudit(get, '修改家谱信息', `修改家谱「${updatedMeta.familyName}」：${metaChanges.join('；')}`);
+    }
   },
 
   changeProjectPassword: async (newPassword: string | null) => {
     const { project, currentProjectId } = get();
     if (!project || !currentProjectId) return;
 
+    const wasProtected = !!project.meta.hasPassword;
     const passwordHash = newPassword ? await sha256(newPassword) : undefined;
     
     const updatedMeta = {
@@ -1027,6 +958,12 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     });
     
     autoSave(get);
+
+    const action = newPassword ? (wasProtected ? '修改密码保护' : '设置密码保护') : '取消密码保护';
+    const content = newPassword
+      ? `${wasProtected ? '修改' : '设置'}家谱「${updatedProject.meta.familyName}」的保护密码`
+      : `取消家谱「${updatedProject.meta.familyName}」的保护密码`;
+    writeAudit(get, action, content);
   },
 
   // ==================== 人员操作 ====================
@@ -1071,6 +1008,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    writeAudit(
+      get,
+      '新增人员',
+      `新增成员「${personDisplayName(person)}」（${genderLabel(person.gender)}）`
+    );
 
     return id;
   },
@@ -1078,9 +1020,10 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   updatePerson: (id: string, updates: Partial<Person>) => {
     const { project } = get();
     if (!project || !project.persons[id]) return;
+    const before = project.persons[id];
 
     const updated: Person = {
-      ...project.persons[id],
+      ...before,
       ...updates,
       id, // 确保 id 不被覆盖
       updatedAt: new Date().toISOString(),
@@ -1095,11 +1038,17 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+
+    const changes = describePersonChanges(before, updated, updates);
+    if (changes.length > 0) {
+      writeAudit(get, '修改人员', `修改成员「${personDisplayName(updated)}」：${changes.join('；')}`);
+    }
   },
 
   deletePerson: (id: string) => {
     const { project } = get();
     if (!project) return;
+    const deletedName = personDisplayName(project.persons[id]);
 
     const newPersons = { ...project.persons };
     delete newPersons[id];
@@ -1131,6 +1080,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    writeAudit(get, '删除人员', `删除成员「${deletedName}」`);
   },
 
   getPerson: (id: string) => {
@@ -1170,6 +1120,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       },
       isDirty: true,
     });
+    writeAudit(get, '设置主视角', `将「${personDisplayName(newPersons[id])}」设为主视角`);
   },
 
   setSiblingOrder: (order: Record<string, number>) => {
@@ -1188,6 +1139,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: true,
     });
     autoSave(get);
+    writeAudit(get, '调整同辈排序', `调整家谱「${project.meta.familyName}」的同辈长幼排序`);
   },
 
   // ==================== 关系操作 ====================
@@ -1196,6 +1148,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     const { project } = get();
     if (!project || !project.persons[personId]) return;
 
+    const oldRelations = project.persons[personId].relations;
     const person = { ...project.persons[personId] };
     const relations = { ...person.relations };
 
@@ -1251,6 +1204,33 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+
+    const relationLabels: Record<string, string> = {
+      father: '父亲',
+      mother: '母亲',
+      stepFather: '继父',
+      stepMother: '继母',
+      adoptiveFather: '养父',
+      adoptiveMother: '养母',
+    };
+    const label = relationLabels[relationType] || relationType;
+    let oldTargetText = '无';
+    if (relationType === 'adoptiveFather' || relationType === 'adoptiveMother') {
+      const oldNames = (oldRelations.adoptiveParents || [])
+        .map((g) => (relationType === 'adoptiveFather' ? g.fatherId : g.motherId))
+        .filter((x): x is string => !!x)
+        .map((x) => personNameById(project, x));
+      if (oldNames.length > 0) oldTargetText = oldNames.join('、');
+    } else {
+      const oldId = (oldRelations as unknown as Record<string, unknown>)[relationType];
+      if (typeof oldId === 'string' && oldId) oldTargetText = personNameById(project, oldId);
+    }
+    const newTargetText = targetId ? personNameById(project, targetId) : '无';
+    writeAudit(
+      get,
+      '修改亲属关系',
+      `「${personDisplayName(project.persons[personId])}」的${label}：${oldTargetText} → ${newTargetText}`
+    );
   },
 
   addSpouse: (personId: string, spouseId: string, type = 'married') => {
@@ -1288,6 +1268,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    writeAudit(
+      get,
+      '添加配偶关系',
+      `「${personDisplayName(project.persons[personId])}」与「${personNameById(project, spouseId)}」登记为配偶`
+    );
   },
 
   removeSpouse: (personId: string, spouseId: string) => {
@@ -1321,6 +1306,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    writeAudit(
+      get,
+      '解除配偶关系',
+      `解除「${personDisplayName(project.persons[personId])}」与「${personNameById(project, spouseId)}」的配偶关系`
+    );
   },
 
   addChild: (personId: string, childId: string, type = 'biological') => {
@@ -1344,6 +1334,12 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    const childTypeLabel = type === 'adopted' ? '收养' : type === 'step' ? '继子女' : '亲生';
+    writeAudit(
+      get,
+      '添加子女关系',
+      `为「${personDisplayName(project.persons[personId])}」添加子女「${personNameById(project, childId)}」（${childTypeLabel}）`
+    );
   },
 
   removeChild: (personId: string, childId: string) => {
@@ -1365,6 +1361,11 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: false,
     });
     autoSave(get);
+    writeAudit(
+      get,
+      '移除子女关系',
+      `移除「${personDisplayName(project.persons[personId])}」与子女「${personNameById(project, childId)}」的关系`
+    );
   },
 
   // ==================== 开发者工具操作 ====================

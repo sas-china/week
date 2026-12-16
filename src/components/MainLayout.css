@@ -747,26 +747,6 @@
   opacity: 1;
 }
 
-/* ==================== 云同步提示条 ==================== */
-
-/* 悬浮在页面顶部中央，不占据页面布局高度（家谱树是 100vh 布局） */
-.sync-banner {
-  position: fixed;
-  top: 12px;
-  left: calc(var(--sidebar-width) + (100vw - var(--sidebar-width)) / 2);
-  transform: translateX(-50%);
-  z-index: 2000;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  max-width: calc(100vw - var(--sidebar-width) - 48px);
-  padding: 7px 10px 7px 14px;
-  background-color: var(--color-bg-card);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
-  box-shadow: var(--shadow-lg);
-}
-
 /* 网页版只读模式横幅：常驻主内容区顶部 */
 .web-lock-banner {
   display: flex;
@@ -793,40 +773,6 @@
 .web-lock-banner .btn {
   flex-shrink: 0;
 }
-
-.sync-banner-icon {
-  font-size: 14px;
-  line-height: 1;
-}
-
-.sync-banner-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  color: var(--color-text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.sync-banner-close {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  border: none;
-  border-radius: 50%;
-  background-color: transparent;
-  color: var(--color-text-tertiary);
-  font-size: 11px;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.sync-banner-close:hover {
-  background-color: var(--color-bg-hover);
-  color: var(--color-text-primary);
-}
-
 
 /* ==================== 另存为导出 Loading 蒙层 ==================== */
 
@@ -1071,14 +1017,6 @@
     font-size: var(--text-2xl);
   }
 
-  /* 云同步提示条占满宽度 */
-  .sync-banner {
-    left: 12px;
-    right: 12px;
-    top: 10px;
-    transform: none;
-    max-width: none;
-  }
 
   /* 另存为弹窗改为单列布局 */
   .saveas-dialog {
@@ -1155,5 +1093,110 @@
     padding: 6px 10px !important;
     font-size: 12px !important;
     white-space: nowrap;
+  }
+}
+
+/* ==================== 后台清理进度提示 ==================== */
+.cleanup-bg-pill {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2100;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 9px 12px 9px 14px;
+  border-radius: 999px;
+  background-color: var(--color-bg-card);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-lg);
+  font-size: 12.5px;
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cleanup-bg-pill:hover {
+  transform: translateY(-1px);
+}
+
+.cleanup-bg-pill.running {
+  border-color: var(--color-accent);
+}
+
+.cleanup-bg-pill.done {
+  border-color: rgba(22, 163, 74, 0.45);
+}
+
+.cleanup-bg-pill.error {
+  border-color: rgba(220, 38, 38, 0.5);
+}
+
+.cleanup-bg-spinner {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--color-accent);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: cleanup-pill-spin 0.6s linear infinite;
+}
+
+@keyframes cleanup-pill-spin {
+  to { transform: rotate(360deg); }
+}
+
+.cleanup-bg-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fff;
+  background-color: #16a34a;
+}
+
+.cleanup-bg-pill.error .cleanup-bg-icon {
+  background-color: #dc2626;
+}
+
+.cleanup-bg-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cleanup-bg-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 50%;
+  background-color: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.cleanup-bg-close:hover {
+  background-color: var(--color-bg-hover);
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 768px) {
+  .cleanup-bg-pill {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+    border-radius: 14px;
   }
 }

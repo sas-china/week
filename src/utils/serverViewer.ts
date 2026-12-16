@@ -3,7 +3,7 @@
 // 支持两种服务器存储格式：
 //   1. 单文件 .yrj（桌面版「另存为 → YRJ 档案」导出的容器格式）
 //   2. 文件夹档案 <目录>/project.yrp + media/** + sync.json
-//      （即桌面版「多设备同步」的 WebDAV 云端目录格式，两端共用同一份数据）
+//      （与桌面版本地工作区目录格式相同，两端共用同一份数据）
 //
 // 网页端编辑后可直接写回服务器（nginx dav_module 提供 PUT）：
 //   - .yrj 档案：重新打包整个容器 PUT 覆盖
@@ -286,7 +286,12 @@ export async function fetchServerProjects(): Promise<ServerProjectEntry[]> {
   const list = (await res.json()) as Array<{ name: string; type: string; mtime?: string; size?: number }>;
 
   const entries: ServerProjectEntry[] = list
-    .filter((item) => item.type === 'file' && /\.(yrj|json)$/i.test(item.name))
+    .filter(
+      (item) =>
+        item.type === 'file' &&
+        /\.(yrj|json)$/i.test(item.name) &&
+        !/\.logs\.json$/i.test(item.name)
+    )
     .map((item) => ({
       kind: 'file' as const,
       fileName: item.name,
