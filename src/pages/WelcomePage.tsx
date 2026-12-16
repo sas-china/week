@@ -16,7 +16,7 @@ import {
   type WebdavPullProgress,
 } from '../utils/tauri';
 import { getSyncSettings, saveSyncSettings, isSyncConfigured, formatSyncTime } from '../utils/cloudSync';
-import { fetchServerProjects, loadServerProject, createServerProjectDir, type ServerProjectEntry, type ServerTarget } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
 import { grantWebUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
@@ -107,6 +107,13 @@ export default function WelcomePage() {
   // 首页导入 GEDCOM（.ged）
   const gedInputRef = useRef<HTMLInputElement>(null);
   const [importingGed, setImportingGed] = useState(false);
+
+  // 首页导入 YRJ 档案（.yrj，支持加密档案）
+  const yrjInputRef = useRef<HTMLInputElement>(null);
+  const [importingYrj, setImportingYrj] = useState(false);
+  const [pendingYrjImport, setPendingYrjImport] = useState<{ bytes: Uint8Array<ArrayBuffer>; fileName: string } | null>(null);
+  const [yrjUnlockPassword, setYrjUnlockPassword] = useState('');
+  const [yrjUnlockError, setYrjUnlockError] = useState('');
 
   // 是否在首页显示「示例家谱」按钮（首次未点过，或升级新版本后显示）
   const [showSampleButton, setShowSampleButton] = useState(() => shouldShowSampleEntry(__APP_VERSION__));
@@ -276,6 +283,80 @@ export default function WelcomePage() {
     } finally {
       setImportingGed(false);
       if (gedInputRef.current) gedInputRef.current.value = '';
+    }
+  };
+
+  // 首页导入 YRJ 档案：解包（加密档案需先输入密码），上传到服务器数据目录并打开
+  const finishYrjImport = async (
+    bytes: Uint8Array<ArrayBuffer>,
+    fileName: string,
+    project: FamilyProject,
+    pwd?: string
+  ) => {
+    let target: ServerTarget | null = null;
+    if (!isTauri()) {
+      target = await saveYrjFileToServer(fileName, bytes);
+    }
+    await importProjectFromJSON(project);
+    if (target) {
+      setServerTarget(target);
+      if (pwd) useFamilyStore.setState({ projectPassword: pwd });
+      applyWebReadOnly(project, pwd);
+    }
+    setPendingYrjImport(null);
+    setYrjUnlockPassword('');
+    setYrjUnlockError('');
+    navigate('/tree');
+  };
+
+  const handleYrjFileSelected = async (file: File | null | undefined) => {
+    if (!file || importingYrj) return;
+    if (!/\.yrj$/i.test(file.name)) {
+      showCustomAlert('请选择 .yrj 后缀的 Week 家谱档案文件');
+      return;
+    }
+    setImportingYrj(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      try {
+        const project = await unpackYrjBytes(bytes);
+        await finishYrjImport(bytes, file.name, project);
+      } catch (e: any) {
+        if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
+          setYrjUnlockPassword('');
+          setYrjUnlockError('');
+          setPendingYrjImport({ bytes, fileName: file.name });
+        } else {
+          throw e;
+        }
+      }
+    } catch (e: any) {
+      showCustomAlert(`导入 YRJ 档案失败：${e?.message || e}`);
+    } finally {
+      setImportingYrj(false);
+      if (yrjInputRef.current) yrjInputRef.current.value = '';
+    }
+  };
+
+  const confirmYrjUnlock = async () => {
+    if (!pendingYrjImport || importingYrj) return;
+    const pwd = yrjUnlockPassword.trim();
+    if (!pwd) return;
+    setImportingYrj(true);
+    setYrjUnlockError('');
+    try {
+      const project = await unpackYrjBytes(pendingYrjImport.bytes, pwd);
+      await finishYrjImport(pendingYrjImport.bytes, pendingYrjImport.fileName, project, pwd);
+    } catch (e: any) {
+      if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
+        setYrjUnlockError('密码错误，请重新输入');
+        setYrjUnlockPassword('');
+      } else {
+        setPendingYrjImport(null);
+        showCustomAlert(`导入 YRJ 档案失败：${e?.message || e}`);
+      }
+    } finally {
+      setImportingYrj(false);
     }
   };
 
@@ -752,6 +833,27 @@ export default function WelcomePage() {
                   handleGedFileSelected(file);
                 }}
               />
+              <button
+                className="welcome-btn-open"
+                type="button"
+                onClick={() => yrjInputRef.current?.click()}
+                disabled={importingYrj}
+                style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
+                title="导入 Week YRJ 档案文件（.yrj），自动上传到服务器数据目录并打开"
+              >
+                <span>📜</span>
+                <span>{importingYrj ? '正在导入…' : '导入 YRJ 档案'}</span>
+              </button>
+              <input
+                ref={yrjInputRef}
+                type="file"
+                accept=".yrj"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  handleYrjFileSelected(file);
+                }}
+              />
             </>
           )}
 
@@ -820,7 +922,7 @@ export default function WelcomePage() {
                   <div className="viewer-hint">
                     服务器上还没有家谱档案。
                     <div style={{ marginTop: '8px', fontSize: '12px' }}>
-                      点击上方「新建家谱」或「导入数据」即可在服务器创建家谱，也可以上传 .yrj 文件到服务器数据目录后再刷新。
+                      点击上方「新建家谱」「导入数据 (.ged)」或「导入 YRJ 档案」即可在服务器创建家谱。
                     </div>
                   </div>
                 ) : (
@@ -1145,6 +1247,58 @@ export default function WelcomePage() {
                 onClick={() => openServerEntry(pendingServerEntry, serverUnlockPassword.trim())}
               >
                 确定解锁
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 首页导入 YRJ 档案：加密档案解锁 */}
+      {pendingYrjImport && (
+        <div className="modal-overlay">
+          <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>密码解锁</h3>
+            </div>
+            <div className="modal-body">
+              <div className="form-group">
+                <label className="form-label">YRJ 档案「{pendingYrjImport.fileName}」已加密，请输入密码：</label>
+                <input
+                  type="password"
+                  className="form-input"
+                  placeholder="档案密码"
+                  value={yrjUnlockPassword}
+                  onChange={(e) => setYrjUnlockPassword(e.target.value)}
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && yrjUnlockPassword.trim()) {
+                      confirmYrjUnlock();
+                    }
+                  }}
+                />
+                {yrjUnlockError && (
+                  <div className="form-hint" style={{ color: 'red', marginTop: '8px' }}>
+                    {yrjUnlockError}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn btn-secondary"
+                onClick={() => {
+                  setPendingYrjImport(null);
+                  setYrjUnlockPassword('');
+                  setYrjUnlockError('');
+                }}
+              >
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={!yrjUnlockPassword.trim() || importingYrj}
+                onClick={confirmYrjUnlock}
+              >
+                {importingYrj ? '正在导入…' : '确定解锁'}
               </button>
             </div>
           </div>
