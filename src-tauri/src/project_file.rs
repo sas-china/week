@@ -21,7 +21,7 @@ pub fn encode_yrp(json: &[u8]) -> Vec<u8> {
 
 pub fn decode_yrp(data: &[u8]) -> Result<&[u8], String> {
     if data.len() < YRP_HEADER_SIZE {
-        return Err("YRP 文件太小，不是有效的Week工程文件".to_string());
+        return Err("YRP 文件太小，不是有效的谱脉工程文件".to_string());
     }
     if &data[..8] != YRP_MAGIC {
         return Err("YRP 文件标识不匹配".to_string());

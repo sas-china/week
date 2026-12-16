@@ -247,9 +247,9 @@ export default function MainLayout() {
       {/* 侧边栏 */}
       <aside className="sidebar">
         <div className="sidebar-header">
-          <img src="/week-logo.png" alt="Week" className="sidebar-logo" draggable={false} />
+          <img src="/week-logo.png" alt="谱脉" className="sidebar-logo" draggable={false} />
           <div className="sidebar-brand-text">
-            <div className="sidebar-app-name">Week</div>
+            <div className="sidebar-app-name">谱脉</div>
             <div className="sidebar-tagline">一脉相承，家谱自明</div>
             <div className="sidebar-family-name">{project.meta.familyName}</div>
           </div>
@@ -521,7 +521,7 @@ export default function MainLayout() {
               <p style={{ margin: '0 0 10px 0' }}>
                 3. <strong>自动加载</strong>：打开网页时系统会自动加载服务器上最新的家谱档案。
               </p>
-              <p style={{ margin: 0 }}>
+              <p style={{ margin: '0 0 10px 0' }}>
                 4. <strong>开源仓库</strong>：
                 <a
                   href="https://github.com/zhousai20/week"
@@ -532,6 +532,9 @@ export default function MainLayout() {
                   github.com/zhousai20/week
                 </a>
                 ，欢迎 Star 与反馈问题。
+              </p>
+              <p style={{ margin: 0 }}>
+                关于技术支持或家谱的问题,请联系周赛（Week)
               </p>
             </div>
             <div className="custom-dialog-buttons">

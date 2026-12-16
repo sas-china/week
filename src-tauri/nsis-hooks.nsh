@@ -1,7 +1,7 @@
 ; NSIS 安装器自定义 hook
-; 覆盖安装窗口标题：从默认的 "Week Setup" 改为 "Week v26.7.3 Setup"
+; 覆盖安装窗口标题：从默认的 "谱脉 Setup" 改为 "谱脉 v26.7.3 Setup"
 ; 版本号由 scripts/sync-version.mjs 自动同步
-Caption "Week v26.10.29"
+Caption "谱脉 v26.10.29"
 
 ; 扩展名、ProgID 和打开命令由 Tauri fileAssociations 统一注册；
 ; 此处只覆盖各 ProgID 的 DefaultIcon，避免写入重复的关联或卸载逻辑。

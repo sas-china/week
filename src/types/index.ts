@@ -1,4 +1,4 @@
-// Week — 核心类型定义
+// 谱脉 — 核心类型定义
 
 // ==================== 数据版本 ====================
 
@@ -173,7 +173,7 @@ export interface Person {
 
 export interface FamilyMeta {
   version: string;
-  familyName: string;         // e.g. "莫氏-Week"
+  familyName: string;         // e.g. "莫氏-谱脉"
   surname: string;            // e.g. "莫"
   hasPassword: boolean;
   passwordHash?: string;      // 密码安全哈希（加盐）
@@ -245,7 +245,7 @@ export function createDefaultPerson(surname: string): Omit<Person, 'id' | 'creat
 export function createDefaultMeta(surname: string): Omit<FamilyMeta, 'createdAt' | 'updatedAt'> {
   return {
     version: CURRENT_DATA_VERSION,
-    familyName: `${surname}氏-Week`,
+    familyName: `${surname}氏-谱脉`,
     surname,
     hasPassword: false,
   };

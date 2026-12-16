@@ -960,7 +960,7 @@ export default function SettingsPage() {
       {isTauri() && (
       <footer className="settings-about-footer">
         <div className="settings-footer-update-line">
-          <span>Week v{__APP_VERSION__}</span>
+          <span>谱脉 v{__APP_VERSION__}</span>
           <span className="footer-dot">·</span>
           <button
             type="button"

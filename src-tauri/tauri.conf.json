@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "Week",
+  "productName": "谱脉",
   "version": "26.10.29",
   "identifier": "com.yiranji.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Week",
+        "title": "谱脉",
         "width": 1104,
         "height": 621,
         "minWidth": 1104,
@@ -49,7 +49,7 @@
           "yrp"
         ],
         "name": "Yiranji.Project",
-        "description": "Week工程文件",
+        "description": "谱脉工程文件",
         "mimeType": "application/vnd.yiranji.project"
       },
       {
@@ -57,7 +57,7 @@
           "yrj"
         ],
         "name": "Yiranji.Package",
-        "description": "Week文件包",
+        "description": "谱脉文件包",
         "mimeType": "application/vnd.yiranji.package"
       }
     ],

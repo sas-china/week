@@ -1,11 +1,11 @@
-# Week 
+# 谱脉
 
 
 这是一款现代化的家谱管理桌面应用，基于 Tauri v2 + React 构建，支持人员档案管理、家族树可视化、农历转换等功能。数据保存在本地，并可通过 WebDAV 在多设备间同步家谱。
 
 ## 关于本项目
 
-本项目（Week）基于开源项目 [Yiranji（以苒纪）](https://github.com/hcllmsx/yiranji) 二次开发，感谢原作者的无私奉献与开源精神。
+本项目（谱脉）基于开源项目 [Yiranji（以苒纪）](https://github.com/hcllmsx/yiranji) 二次开发，感谢原作者的无私奉献与开源精神。
 
 在原作者工作的基础上，本项目主要做了以下修改：
 

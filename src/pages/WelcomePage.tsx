@@ -308,7 +308,7 @@ export default function WelcomePage() {
   const handleYrjFileSelected = async (file: File | null | undefined) => {
     if (!file || importingYrj) return;
     if (!/\.yrj$/i.test(file.name)) {
-      showCustomAlert('请选择 .yrj 后缀的 Week 家谱档案文件');
+      showCustomAlert('请选择 .yrj 后缀的 谱脉 家谱档案文件');
       return;
     }
     setImportingYrj(true);
@@ -359,7 +359,7 @@ export default function WelcomePage() {
   // 当姓氏变化时，智能自动回填默认的家谱名
   useEffect(() => {
     if (surname.trim()) {
-      setFamilyName(`${surname.trim()}氏-Week`);
+      setFamilyName(`${surname.trim()}氏-谱脉`);
     } else {
       setFamilyName('');
     }
@@ -367,7 +367,7 @@ export default function WelcomePage() {
 
   const handleCreate = async () => {
     if (!surname.trim()) return;
-    const finalFamilyName = familyName.trim() || `${surname.trim()}氏-Week`;
+    const finalFamilyName = familyName.trim() || `${surname.trim()}氏-谱脉`;
 
     // 如果用户设置了密码，先校验格式再弹窗确认
     if (password.trim()) {
@@ -488,7 +488,7 @@ export default function WelcomePage() {
           setShowPasswordModal(true);
         } else {
           endProjectLoad(true);
-          showCustomAlert(`该文件夹不是有效的Week家谱工作区（${err.message || err}）`);
+          showCustomAlert(`该文件夹不是有效的谱脉家谱工作区（${err.message || err}）`);
         }
       } finally {
         endProjectLoad();
@@ -679,8 +679,8 @@ export default function WelcomePage() {
 
       <div className="welcome-content">
         <div className="welcome-logo">
-          <img src="/week-logo.png" alt="Week" className="welcome-logo-img" draggable={false} />
-          <div className="welcome-app-name">Week</div>
+          <img src="/week-logo.png" alt="谱脉" className="welcome-logo-img" draggable={false} />
+          <div className="welcome-app-name">谱脉</div>
           <div className="welcome-tagline">一脉相承，家谱自明</div>
         </div>
 
@@ -723,7 +723,7 @@ export default function WelcomePage() {
                 onClick={() => yrjInputRef.current?.click()}
                 disabled={importingYrj}
                 style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
-                title="导入 Week YRJ 档案文件（.yrj），自动上传到服务器数据目录并打开"
+                title="导入 谱脉 YRJ 档案文件（.yrj），自动上传到服务器数据目录并打开"
               >
                 <span>📜</span>
                 <span>{importingYrj ? '正在导入…' : '导入 YRJ 档案'}</span>
@@ -935,7 +935,7 @@ export default function WelcomePage() {
             role="link"
             title="开源仓库：hcllmsx/yiranji 点击前往"
           >
-            Week
+            谱脉
           </span> v{__APP_VERSION__}
         </div>
       )}
@@ -968,7 +968,7 @@ export default function WelcomePage() {
                   <input
                     type="text"
                     className="form-input"
-                    placeholder="请输入家谱名称，如：莫氏-Week"
+                    placeholder="请输入家谱名称，如：莫氏-谱脉"
                     value={familyName}
                     onChange={(e) => setFamilyName(e.target.value)}
                   />
@@ -1004,7 +1004,7 @@ export default function WelcomePage() {
                     <div className="form-hint" style={{ color: 'var(--color-text-secondary)', marginTop: '8px' }}>
                       将自动创建子文件夹：
                       <strong style={{ color: 'var(--color-accent)' }}>
-                        ~/{familyName.trim() || `${surname.trim()}氏-Week`}
+                        ~/{familyName.trim() || `${surname.trim()}氏-谱脉`}
                       </strong>
                     </div>
                   )}
@@ -1210,7 +1210,7 @@ export default function WelcomePage() {
               </button>
               <button className="btn btn-primary" onClick={() => {
                 setShowPwdConfirmDialog(false);
-                doCreate(surname.trim(), familyName.trim() || `${surname.trim()}氏-Week`, pendingCreatePwd);
+                doCreate(surname.trim(), familyName.trim() || `${surname.trim()}氏-谱脉`, pendingCreatePwd);
               }}>
                 确认创建
               </button>

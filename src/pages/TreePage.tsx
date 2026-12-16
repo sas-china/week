@@ -2948,6 +2948,7 @@ function TreePageContent() {
           )}
           {showCoordinates && <CoordinateAxes />}
         </ReactFlow>
+        <div className="tree-contact-note">关于技术支持或家谱的问题,请联系周赛（Week)</div>
       </div>
 
       {/* 主视角切换面板 */}
