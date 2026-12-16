@@ -8,6 +8,8 @@ export interface AppPrefs {
   defaultSaveDir?: string;
   /** 家谱树节点布局模式；未设置视为 classic（经典模式） */
   treeLayoutMode?: TreeLayoutMode;
+  /** 是否锁定家谱树人员位置；开启后人员卡片不可拖动 */
+  lockPersonPositions?: boolean;
   /** 已点击体验过示例家谱的软件版本号 */
   sampleDismissedVersion?: string;
   /** 上一次启动时的软件版本号；用于判断是否刚升级，决定要不要展示本次更新内容 */
