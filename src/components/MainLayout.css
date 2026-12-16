@@ -481,27 +481,66 @@
 }
 
 /* ==================== 族谱排版：单页图谱说明 ==================== */
-.saveas-book-info {
+/* ==================== 族谱排版版式（纵向单选列表） ==================== */
+.saveas-book-formats {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
+  gap: 8px;
   margin-bottom: var(--space-4);
-  border: 1.5px solid var(--color-accent);
+}
+
+.saveas-book-format {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--color-border);
   border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.saveas-book-format:hover:not(.disabled) {
+  border-color: var(--color-accent-light);
+}
+
+.saveas-book-format.selected {
+  border-color: var(--color-accent);
   background-color: var(--color-accent-lighter);
 }
 
-.saveas-book-info-title {
+.saveas-book-format.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.saveas-book-format input[type='radio'] {
+  margin: 3px 0 0;
+  accent-color: var(--color-accent);
+  flex-shrink: 0;
+}
+
+.saveas-book-format-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.saveas-book-format-label {
   font-size: var(--text-base);
   font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.saveas-book-format.selected .saveas-book-format-label {
   color: var(--color-accent);
 }
 
-.saveas-book-info-desc {
+.saveas-book-format-desc {
   font-size: var(--text-xs);
-  color: var(--color-text-secondary);
-  line-height: 1.6;
+  color: var(--color-text-tertiary);
+  line-height: 1.5;
 }
 
 .saveas-image-format.selected .saveas-image-format-label {
