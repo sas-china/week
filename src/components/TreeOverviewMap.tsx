@@ -6,7 +6,8 @@
 // - 外框描边清晰并带悬浮光晕，固定在画布右下角，尺寸随窗口宽度自适应；
 // - 点击缩略图任意位置，主画布平滑定位到对应位置。
 
-import type { MouseEvent } from 'react';
+import { useRef } from 'react';
+import type { MouseEvent, PointerEvent } from 'react';
 import { Panel, useReactFlow, useStore } from '@xyflow/react';
 
 /** 缩略图宽高比（需与 .tree-minimap 的 aspect-ratio 保持一致） */
@@ -27,6 +28,18 @@ export default function TreeOverviewMap() {
   // 依赖整个 state 的更新通知才能拿到最新节点坐标
   const flow = useStore((s) => s);
   const { setCenter, getZoom } = useReactFlow();
+  // 拖拽状态：按住缩略图拖动可连续移动主画布；轻点仍保持平滑定位
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    moved: boolean;
+    startCenterX: number;
+    startCenterY: number;
+    boxWidth: number;
+    boxHeight: number;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const rects: OverviewRect[] = [];
   flow.nodeLookup.forEach((node) => {
@@ -74,12 +87,89 @@ export default function TreeOverviewMap() {
   const viewH = flow.height / zoom;
   const hasViewport = viewW > 0 && viewH > 0;
 
-  const handleClick = (event: MouseEvent<SVGSVGElement>) => {
+  const moveViewportToPoint = (
+    svg: SVGSVGElement,
+    clientX: number,
+    clientY: number
+  ) => {
+    const box = svg.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    const fx = Math.min(1, Math.max(0, (clientX - box.left) / box.width));
+    const fy = Math.min(1, Math.max(0, (clientY - box.top) / box.height));
+    setCenter(vbX + fx * vbW, vbY + fy * vbH, {
+      zoom: getZoom(),
+      duration: 300,
+    });
+  };
+
+  const handlePointerDown = (event: PointerEvent<SVGSVGElement>) => {
+    if (dragRef.current) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     const box = event.currentTarget.getBoundingClientRect();
     if (!box.width || !box.height) return;
-    const fx = (event.clientX - box.left) / box.width;
-    const fy = (event.clientY - box.top) / box.height;
-    setCenter(vbX + fx * vbW, vbY + fy * vbH, { zoom: getZoom(), duration: 300 });
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+      // 记录拖动起点的视口中心，按手指位移相对平移，避免按下的瞬间画面跳变
+      startCenterX: viewX + viewW / 2,
+      startCenterY: viewY + viewH / 2,
+      boxWidth: box.width,
+      boxHeight: box.height,
+    };
+    suppressClickRef.current = false;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 忽略不支持指针捕获的环境
+    }
+  };
+
+  const handlePointerMove = (event: PointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved) {
+      if (dx * dx + dy * dy < 9) return;
+      drag.moved = true;
+      suppressClickRef.current = true;
+    }
+    const centerX = Math.min(
+      vbX + vbW,
+      Math.max(vbX, drag.startCenterX + (dx / drag.boxWidth) * vbW)
+    );
+    const centerY = Math.min(
+      vbY + vbH,
+      Math.max(vbY, drag.startCenterY + (dy / drag.boxHeight) * vbH)
+    );
+    setCenter(centerX, centerY, { zoom: getZoom(), duration: 0 });
+  };
+
+  const handlePointerEnd = (event: PointerEvent<SVGSVGElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    if (drag.moved) {
+      suppressClickRef.current = true;
+      // 拖拽结束后浏览器若未触发 click，也要及时恢复轻点定位能力
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 0);
+    }
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // 忽略不支持指针捕获的环境
+    }
+  };
+
+  const handleClick = (event: MouseEvent<SVGSVGElement>) => {
+    if (suppressClickRef.current) return;
+    moveViewportToPoint(event.currentTarget, event.clientX, event.clientY);
   };
 
   return (
@@ -89,8 +179,12 @@ export default function TreeOverviewMap() {
         viewBox={`${vbX} ${vbY} ${vbW} ${vbH}`}
         preserveAspectRatio="xMidYMid meet"
         role="img"
-        aria-label="家谱全图缩略图，点击可快速定位"
+        aria-label="家谱全图缩略图，点击可快速定位，按住拖动可移动视图"
         onClick={handleClick}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerEnd}
+        onPointerCancel={handlePointerEnd}
       >
         <rect className="tree-minimap-bg" x={vbX} y={vbY} width={vbW} height={vbH} />
         {rects.map((r) => (
