@@ -3,6 +3,7 @@
 .main-layout {
   display: flex;
   min-height: 100vh;
+  min-height: 100dvh;
 }
 
 /* ==================== 侧边栏 ==================== */
@@ -197,6 +198,7 @@
   flex: 1;
   margin-left: var(--sidebar-width);
   min-height: 100vh;
+  min-height: 100dvh;
   /* 纵向弹性布局：顶部横幅（只读提示等）与页面共享一屏高度，
      树页等页面以 flex:1 填满剩余空间，避免横幅把页面撑出视口 */
   display: flex;

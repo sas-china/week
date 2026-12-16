@@ -1201,30 +1201,25 @@
     display: none;
   }
 
-  /* 工具按钮横向滚动，避免换行占高度 */
+  /* 工具按钮自动换行，保证所有操作在手机上都可见 */
   .tree-toolbar-right {
     flex: 1 1 100%;
     min-width: 0;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: flex-start;
-    overflow-x: auto;
     gap: 6px;
-    padding-bottom: 2px;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  .tree-toolbar-right::-webkit-scrollbar {
-    display: none;
   }
 
   .tree-toolbar-right .btn {
     flex-shrink: 0;
+    padding: 6px 10px;
   }
 
-  /* 手机上隐藏缩略地图，给画布留空间 */
-  .tree-container .tree-minimap {
-    display: none;
+  /* 手机上保留缩略地图并缩小，抬到底部技术支持文字上方，避免遮挡 */
+  .tree-container .react-flow__panel.tree-minimap {
+    width: clamp(110px, 30vw, 160px);
+    margin: 10px 10px 32px 10px;
+    border-radius: 10px;
   }
 
   .tree-container .react-flow__controls {
