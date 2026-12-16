@@ -152,11 +152,10 @@ export default function TreeOverviewMap() {
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
     if (drag.moved) {
+      // 拖拽结束后浏览器仍可能补发 click（部分移动端会延迟派发）；
+      // 保留抑制标记直到该 click 被消费，或下一次 pointerdown 重新归零，
+      // 避免松手后误触发轻点定位造成画面“漂移”。
       suppressClickRef.current = true;
-      // 拖拽结束后浏览器若未触发 click，也要及时恢复轻点定位能力
-      window.setTimeout(() => {
-        suppressClickRef.current = false;
-      }, 0);
     }
     try {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -168,7 +167,10 @@ export default function TreeOverviewMap() {
   };
 
   const handleClick = (event: MouseEvent<SVGSVGElement>) => {
-    if (suppressClickRef.current) return;
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     moveViewportToPoint(event.currentTarget, event.clientX, event.clientY);
   };
 
