@@ -9,7 +9,7 @@ import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { exportTreeImage, type RenderScale } from '../utils/imageExport';
 import { exportTreeGraphHtml } from '../utils/htmlGraphExport';
 import { exportTreeHtml } from '../utils/htmlExport';
-import { exportFamilyBook, BOOK_STYLE_INFO, type BookLayoutStyle } from '../utils/bookExport';
+import { exportFamilyBook, type BookExportOptions } from '../utils/bookExport';
 import { waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
 import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
@@ -102,14 +102,14 @@ export default function MainLayout() {
     [familyName]
   );
 
-  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式）：生成 A4 分页 PDF 书册
+  // 族谱排版导出：与 HTML 交互图谱一致的树形排布，整棵树缩放放入一页 A4 PDF
   const handleExportBook = useCallback(
-    async (
-      style: BookLayoutStyle,
-      options?: { includePlaceholders?: boolean; onProgress?: (stage: string) => void }
-    ) => {
-      const label = BOOK_STYLE_INFO[style].label;
-      return exportFamilyBook(style, `${familyName}-族谱-${label}.pdf`, options);
+    async (options?: BookExportOptions) => {
+      if (useFamilyStore.getState().webLocked) {
+        setToast({ text: '请先输入保护密码解锁登录后再使用族谱排版导出。', type: 'error' });
+        return 'cancelled' as const;
+      }
+      return exportFamilyBook(`${familyName}-族谱排版.pdf`, options);
     },
     [familyName]
   );
@@ -148,6 +148,7 @@ export default function MainLayout() {
         return;
       }
       setWebLocked(false);
+      setLoggedOut(false);
       // 解锁状态保活 4 小时：期间刷新页面无需重新输入密码
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
@@ -279,8 +280,8 @@ export default function MainLayout() {
             </NavLink>
           )}
 
-          {/* 退出登录：只执行退出登录，按钮切换为「返回首页」，再次点击才返回欢迎页 */}
-          {loggedOut ? (
+          {/* 未登录（只读锁定）或已退出登录时只显示「返回首页」；登录状态下才显示「退出登录」 */}
+          {loggedOut || webLocked ? (
             <button className="sidebar-nav-item nav-item-home" onClick={handleReturnHome}>
               <span className="nav-icon">🏠</span>
               <span>返回首页</span>
