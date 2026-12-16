@@ -38,8 +38,8 @@
     "targets": [
       "nsis"
     ],
-    "publisher": "莫莫先生",
-    "copyright": "© 2026 莫莫先生",
+    "publisher": "Week",
+    "copyright": "© 2026 Week",
     "resources": {
       "resources/sample-family": "sample-family"
     },
