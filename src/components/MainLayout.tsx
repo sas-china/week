@@ -51,6 +51,9 @@ export default function MainLayout() {
   const [loggedOut, setLoggedOut] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // 未登录（只读锁定）或已退出登录时，整个家谱导出不可使用
+  const exportLocked = webLocked || loggedOut;
+
   // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
   useEffect(() => {
     if (webLocked && location.pathname === '/settings') {
@@ -58,6 +61,13 @@ export default function MainLayout() {
       navigate('/tree', { replace: true });
     }
   }, [webLocked, location.pathname, navigate]);
+
+  // 未登录或只读锁定时，若导出弹窗处于打开状态则立即关闭
+  useEffect(() => {
+    if (exportLocked && saveAsOpen) {
+      setSaveAsOpen(false);
+    }
+  }, [exportLocked, saveAsOpen]);
 
   useEffect(() => {
     if (toast) {
@@ -106,7 +116,7 @@ export default function MainLayout() {
   const handleExportBook = useCallback(
     async (options?: BookExportOptions) => {
       if (useFamilyStore.getState().webLocked) {
-        setToast({ text: '请先输入保护密码解锁登录后再使用族谱排版导出。', type: 'error' });
+        setToast({ text: '请先输入保护密码解锁登录后再使用家谱导出。', type: 'error' });
         return 'cancelled' as const;
       }
       return exportFamilyBook(`${familyName}-族谱排版.pdf`, options);
@@ -123,7 +133,17 @@ export default function MainLayout() {
     return null;
   }
 
+  // 家谱导出入口：未登录或已退出登录时整体锁定，仅提示先解锁登录
   const handleOpenExport = () => {
+    if (exportLocked) {
+      setToast({
+        text: webLocked
+          ? '只读浏览模式下暂不能使用家谱导出，请先输入保护密码解锁登录。'
+          : '已退出登录，暂不能使用家谱导出，请先返回首页重新进入家谱。',
+        type: 'error',
+      });
+      return;
+    }
     setSaveAsOpen(true);
   };
 
@@ -249,7 +269,18 @@ export default function MainLayout() {
             <span>人员列表</span>
           </NavLink>
 
-          <button className="sidebar-nav-item nav-item-export" onClick={handleOpenExport}>
+          <button
+            type="button"
+            className={`sidebar-nav-item nav-item-export${exportLocked ? ' nav-item-locked' : ''}`}
+            title={
+              exportLocked
+                ? webLocked
+                  ? '只读模式下暂不能使用家谱导出，请先输入保护密码解锁登录'
+                  : '已退出登录，暂不能使用家谱导出'
+                : undefined
+            }
+            onClick={handleOpenExport}
+          >
             <span className="nav-icon">📤</span>
             <span>家谱导出</span>
           </button>
@@ -399,7 +430,7 @@ export default function MainLayout() {
 
       {/* 家谱导出弹窗 */}
       <SaveAsDialog
-        open={saveAsOpen}
+        open={saveAsOpen && !exportLocked}
         familyName={familyName}
         onClose={() => setSaveAsOpen(false)}
         onExportYrj={saveProjectAs}
