@@ -45,6 +45,7 @@ const EXPORT_ENTRIES: Array<{ category: ExportCategory; icon: string; title: str
   { category: 'image', icon: '🖼️', title: '家谱树图片', desc: '整棵家谱树渲染为高清 PNG / JPG 大图' },
   { category: 'html', icon: '🌐', title: 'HTML 网页', desc: '交互图谱或层级大纲，单文件离线可看' },
   { category: 'yrj', icon: '🗂️', title: 'YRJ 档案', desc: '完整可编辑档案备份，适合迁移与长期保存' },
+  { category: 'ged', icon: '🧾', title: 'GEDCOM 家谱（.ged）', desc: '国际通用家谱交换格式，可在其他家谱软件中打开或再次导入' },
 ];
 /** 本次运行会话内记忆选中的设置选项卡（仅在软件彻底关闭重启后才重置回 'basic'） */
 let sessionActiveTab: SettingsTab = 'basic';
@@ -1228,7 +1229,7 @@ export default function SettingsPage() {
               <div className="settings-section">
                 <div className="settings-section-title">数据导出</div>
                 <p className="settings-export-lead">
-                  将当前家谱导出为 PDF 族谱书册、家谱树图片、HTML 网页或 YRJ 档案备份。
+                  将当前家谱导出为 PDF 族谱书册、家谱树图片、HTML 网页、YRJ 档案备份或 GEDCOM（.ged）标准交换文件。
                   {!isTauri() && ' 网页版导出会直接下载到浏览器的「下载」文件夹。'}
                 </p>
                 <div className="settings-export-list">

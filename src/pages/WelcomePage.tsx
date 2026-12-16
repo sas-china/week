@@ -16,7 +16,7 @@ import {
   type WebdavPullProgress,
 } from '../utils/tauri';
 import { getSyncSettings, saveSyncSettings, isSyncConfigured, formatSyncTime } from '../utils/cloudSync';
-import { fetchServerProjects, loadServerProject, type ServerProjectEntry } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, type ServerProjectEntry, type ServerTarget } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
 import { grantWebUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
@@ -103,6 +103,10 @@ export default function WelcomePage() {
   const [pendingServerEntry, setPendingServerEntry] = useState<ServerProjectEntry | null>(null);
   const [serverUnlockPassword, setServerUnlockPassword] = useState('');
   const [serverUnlockError, setServerUnlockError] = useState('');
+
+  // 首页导入 GEDCOM（.ged）
+  const gedInputRef = useRef<HTMLInputElement>(null);
+  const [importingGed, setImportingGed] = useState(false);
 
   // 是否在首页显示「示例家谱」按钮（首次未点过，或升级新版本后显示）
   const [showSampleButton, setShowSampleButton] = useState(() => shouldShowSampleEntry(__APP_VERSION__));
@@ -244,6 +248,37 @@ export default function WelcomePage() {
     }
   };
 
+  // 首页导入 GEDCOM（.ged）：解析为标准家谱工程，在服务器创建文件夹档案并打开
+  const handleGedFileSelected = async (file: File | null | undefined) => {
+    if (!file || importingGed) return;
+    if (!/\.ged$/i.test(file.name)) {
+      showCustomAlert('请选择 .ged 后缀的 GEDCOM 标准家谱文件');
+      return;
+    }
+    setImportingGed(true);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { importGedcomBytes } = await import('../utils/gedcom');
+      const baseName = file.name.replace(/\.ged$/i, '').trim();
+      const { project } = importGedcomBytes(bytes, baseName ? { familyName: baseName } : {});
+      let target: ServerTarget | null = null;
+      if (!isTauri()) {
+        target = await createServerProjectDir(project);
+      }
+      await importProjectFromJSON(project);
+      if (target) {
+        setServerTarget(target);
+        applyWebReadOnly(project);
+      }
+      navigate('/tree');
+    } catch (e: any) {
+      showCustomAlert(`导入 GEDCOM 失败：${e?.message || e}`);
+    } finally {
+      setImportingGed(false);
+      if (gedInputRef.current) gedInputRef.current.value = '';
+    }
+  };
+
   // 当姓氏变化时，智能自动回填默认的家谱名
   useEffect(() => {
     if (surname.trim()) {
@@ -298,15 +333,19 @@ export default function WelcomePage() {
       }
     }
 
-    const projectId = await createProject(
-      surnameVal,
-      pwd || undefined,
-      workspacePath,
-      finalFamilyName
-    );
-    if (projectId) {
-      setShowCreateModal(false);
-      navigate('/tree');
+    try {
+      const projectId = await createProject(
+        surnameVal,
+        pwd || undefined,
+        workspacePath,
+        finalFamilyName
+      );
+      if (projectId) {
+        setShowCreateModal(false);
+        navigate('/tree');
+      }
+    } catch (e: any) {
+      showCustomAlert(`创建家谱失败：${e?.message || e}`);
     }
   };
 
@@ -690,6 +729,32 @@ export default function WelcomePage() {
             <span>新建家谱</span>
           </button>
 
+          {!isTauri() && (
+            <>
+              <button
+                className="welcome-btn-open"
+                type="button"
+                onClick={() => gedInputRef.current?.click()}
+                disabled={importingGed}
+                style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
+                title="导入 GEDCOM 标准家谱文件（.ged），自动在服务器创建家谱"
+              >
+                <span>📥</span>
+                <span>{importingGed ? '正在导入…' : '导入数据 (.ged)'}</span>
+              </button>
+              <input
+                ref={gedInputRef}
+                type="file"
+                accept=".ged"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  handleGedFileSelected(file);
+                }}
+              />
+            </>
+          )}
+
           {isTauri() ? (
             <>
               <button
@@ -755,7 +820,7 @@ export default function WelcomePage() {
                   <div className="viewer-hint">
                     服务器上还没有家谱档案。
                     <div style={{ marginTop: '8px', fontSize: '12px' }}>
-                      可在桌面版新建档案并同步到服务器，或上传 .yrj 文件到服务器数据目录后再刷新。
+                      点击上方「新建家谱」或「导入数据」即可在服务器创建家谱，也可以上传 .yrj 文件到服务器数据目录后再刷新。
                     </div>
                   </div>
                 ) : (

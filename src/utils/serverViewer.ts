@@ -478,3 +478,46 @@ export async function saveServerProject(
 
   return { savedMedia };
 }
+
+/** 清理为可用的档案目录名（去掉路径分隔符与非法字符） */
+function sanitizeDirName(raw: string): string {
+  const cleaned = raw
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  const name = cleaned.slice(0, 60).trim() || 'Week家谱';
+  return name === '.' || name === '..' ? 'Week家谱' : name;
+}
+
+/**
+ * 网页版新建家谱：在服务器数据目录创建新的文件夹档案
+ * （<家谱名>/project.yrp + sync.json），目录重名时自动追加序号（-2、-3…）。
+ */
+export async function createServerProjectDir(project: FamilyProject, password?: string): Promise<ServerTarget> {
+  const fallbackName = project.meta?.surname ? `${project.meta.surname}氏家谱` : 'Week家谱';
+  const base = sanitizeDirName(project.meta?.familyName || fallbackName);
+
+  let existingNames: string[] = [];
+  let existingLower = new Set<string>();
+  try {
+    const res = await fetch(DATA_BASE, { cache: 'no-store' });
+    if (res.ok) {
+      const list = (await res.json()) as Array<{ name?: string }>;
+      existingNames = list.map((item) => String(item?.name || '')).filter(Boolean);
+      existingLower = new Set(existingNames.map((n) => n.toLowerCase()));
+    }
+  } catch {
+    // 列目录失败时不阻塞创建，直接尝试使用基础目录名
+  }
+
+  const isTaken = (name: string) => existingLower.has(name.toLowerCase()) || existingNames.includes(name);
+  let name = base;
+  for (let i = 2; isTaken(name) && i < 1000; i++) {
+    name = `${base}-${i}`;
+  }
+
+  const target: ServerTarget = { kind: 'dir', name };
+  await saveServerProject(target, project, password);
+  return target;
+}
