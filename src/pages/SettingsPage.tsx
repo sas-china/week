@@ -997,7 +997,7 @@ export default function SettingsPage() {
           </button>
         </div>
         <div className="settings-footer-copyright">
-          © 2026 莫莫先生 · 基于 GPL-3.0 协议开源
+          © 2026 Week · 基于 GPL-3.0 协议开源
         </div>
       </footer>
       )}

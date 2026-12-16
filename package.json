@@ -3,7 +3,7 @@
   "private": true,
   "version": "26.10.29",
   "description": "谱脉 — 一款现代化的家谱管理桌面应用，基于 Tauri v2 + React 构建。",
-  "author": "莫莫先生",
+  "author": "Week",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
