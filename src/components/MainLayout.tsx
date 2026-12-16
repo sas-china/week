@@ -46,6 +46,8 @@ export default function MainLayout() {
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  // 无用媒体清理结束后，右下角结果提示 5 秒后自动关闭（设置页的详细记录保留）
+  const [cleanupPillDismissed, setCleanupPillDismissed] = useState(false);
 
   // 退出登录后停留在当前页面，侧边栏按钮切换为「返回首页」，再次点击才返回欢迎页
   const [loggedOut, setLoggedOut] = useState(false);
@@ -85,6 +87,15 @@ export default function MainLayout() {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, [toast]);
+
+  useEffect(() => {
+    if (cleanup.status === 'running' || cleanup.status === 'idle') {
+      setCleanupPillDismissed(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setCleanupPillDismissed(true), 5000);
+    return () => window.clearTimeout(timer);
+  }, [cleanup.status, cleanup.startedAt, cleanup.finishedAt]);
 
   const notify: NotifyFn = (text, type) => {
     setToast({ text, type });
@@ -392,7 +403,8 @@ export default function MainLayout() {
       <MediaImportProgress />
 
       {/* 无用媒体后台清理进度浮层（切换页面后仍持续显示） */}
-      {cleanup.status !== 'idle' &&
+      {!cleanupPillDismissed &&
+        cleanup.status !== 'idle' &&
         (cleanup.status === 'running' ||
           (!!serverTarget && cleanup.targetKey === `${serverTarget.kind}:${serverTarget.name}`)) && (
         <div
