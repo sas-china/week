@@ -83,18 +83,42 @@ function autoSave(get: () => FamilyStore) {
 }
 
 let serverAutoSaveTimer: number | null = null;
+let serverAutoSavePending = false;
+// 服务器保存按调用顺序串行执行，确保退出登录 / 返回首页时能等待全部写入完成
+let serverSaveQueue: Promise<void> = Promise.resolve();
+function enqueueServerSave(task: () => Promise<void>): Promise<void> {
+  const run = serverSaveQueue.catch(() => undefined).then(task);
+  serverSaveQueue = run;
+  return run;
+}
+
 function scheduleServerAutoSave(get: () => FamilyStore) {
+  serverAutoSavePending = true;
   if (serverAutoSaveTimer !== null) {
     window.clearTimeout(serverAutoSaveTimer);
   }
   serverAutoSaveTimer = window.setTimeout(() => {
     serverAutoSaveTimer = null;
-    const state = get();
-    if (!state.project || !state.serverTarget || state.webLocked) return;
-    state.saveCurrentProject({ silent: true }).catch((e) => {
+    void flushServerAutoSave(get).catch((e) => {
       console.warn('自动保存到服务器失败:', e);
     });
   }, 1800);
+}
+
+/** 立即落盘尚未执行的防抖保存，并等待已提交的服务器保存完成 */
+function flushServerAutoSave(get: () => FamilyStore): Promise<void> {
+  if (serverAutoSaveTimer !== null) {
+    window.clearTimeout(serverAutoSaveTimer);
+    serverAutoSaveTimer = null;
+  }
+  const pending = serverAutoSavePending;
+  serverAutoSavePending = false;
+  const state = get();
+  let latest: Promise<void> = Promise.resolve();
+  if (pending && state.project && state.serverTarget && !state.webLocked) {
+    latest = state.saveCurrentProject({ silent: true });
+  }
+  return Promise.all([serverSaveQueue.catch(() => undefined), latest]).then(() => undefined);
 }
 
 function loadProject(projectId: string): FamilyProject | null {
@@ -307,6 +331,8 @@ interface FamilyStore {
   clearCustomLayout: (mode?: TreeLayoutMode) => void;
   closeProject: () => void;
   saveCurrentProject: (options?: { silent?: boolean }) => Promise<void>;
+  /** 等待尚未落盘的自动保存全部完成（退出登录 / 返回首页前调用） */
+  flushPendingSave: () => Promise<void>;
   saveProjectAs: (onProgress?: (stageText: string, fileName?: string) => void) => Promise<boolean>;
   /** 档案已整体迁移到新的工作区目录后，切换当前指向并刷新最近列表 */
   relocateProject: (newWorkspacePath: string) => Promise<void>;
@@ -742,8 +768,10 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     } else {
       // 网页版：若当前档案来自服务器，则直接写回服务器（PUT），否则仅存浏览器缓存
       if (serverTarget) {
-        const { saveServerProject } = await import('../utils/serverViewer');
-        await saveServerProject(serverTarget, updated, projectPassword || undefined);
+        await enqueueServerSave(async () => {
+          const { saveServerProject } = await import('../utils/serverViewer');
+          await saveServerProject(serverTarget, updated, projectPassword || undefined);
+        });
         try {
           saveProject(currentProjectId, updated);
         } catch (e) {
@@ -760,6 +788,13 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       set({ project: updated, isDirty: false });
       logSave();
     }
+  },
+
+  flushPendingSave: async () => {
+    if (isTauri()) {
+      await projectSaveQueue.catch(() => undefined);
+    }
+    await flushServerAutoSave(get);
   },
 
   saveProjectAs: async (onProgress?: (stageText: string, fileName?: string) => void) => {
@@ -1120,6 +1155,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       },
       isDirty: true,
     });
+    autoSave(get);
     writeAudit(get, '设置主视角', `将「${personDisplayName(newPersons[id])}」设为主视角`);
   },
 

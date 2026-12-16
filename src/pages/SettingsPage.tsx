@@ -30,19 +30,10 @@ import { subscribeSettings } from '../utils/appSettings';
 import { checkForUpdate } from '../utils/updateChecker';
 import { useUpdateStore } from '../store/updateStore';
 import { createAnonymizedExport, sha256 } from '../utils';
-import type { ExportCategory } from '../components/SaveAsDialog';
 import './SettingsPage.css';
 
-type SettingsTab = 'basic' | 'advanced' | 'export';
+type SettingsTab = 'basic' | 'advanced';
 
-/** 数据导出入口（打开主界面的导出弹窗并预选对应类别） */
-const EXPORT_ENTRIES: Array<{ category: ExportCategory; icon: string; title: string; desc: string }> = [
-  { category: 'book', icon: '📖', title: '族谱排版（PDF）', desc: '欧式 · 苏式 · 宝塔式 · 牒记式 · 现代式，生成 A4 分页 PDF 成书' },
-  { category: 'image', icon: '🖼️', title: '家谱树图片', desc: '整棵家谱树渲染为高清 PNG / JPG 大图' },
-  { category: 'html', icon: '🌐', title: 'HTML 网页', desc: '交互图谱或层级大纲，单文件离线可看' },
-  { category: 'yrj', icon: '🗂️', title: 'YRJ 档案', desc: '完整可编辑档案备份，适合迁移与长期保存' },
-  { category: 'ged', icon: '🧾', title: 'GEDCOM 家谱（.ged）', desc: '国际通用家谱交换格式，可在其他家谱软件中打开或再次导入' },
-];
 /** 本次运行会话内记忆选中的设置选项卡（仅在软件彻底关闭重启后才重置回 'basic'） */
 let sessionActiveTab: SettingsTab = 'basic';
 
@@ -542,14 +533,6 @@ export default function SettingsPage() {
             <span className="settings-nav-icon">⚙️</span>
             <span className="settings-nav-label">高级设置</span>
           </button>
-          <button
-            type="button"
-            className={`settings-nav-item ${activeTab === 'export' ? 'active' : ''}`}
-            onClick={() => setActiveTab('export')}
-          >
-            <span className="settings-nav-icon">📤</span>
-            <span className="settings-nav-label">数据导出</span>
-          </button>
         </aside>
 
         {/* 右侧配置面板 */}
@@ -961,39 +944,6 @@ export default function SettingsPage() {
                   )}
                 </div>
               </>
-            )}
-
-            {/* 数据导出（原侧边栏入口，已移至软件设置内） */}
-            {activeTab === 'export' && (
-              <div className="settings-section">
-                <div className="settings-section-title">数据导出</div>
-                <p className="settings-export-lead">
-                  将当前家谱导出为 PDF 族谱书册、家谱树图片、HTML 网页、YRJ 档案备份或 GEDCOM（.ged）标准交换文件。
-                  {!isTauri() && ' 网页版导出会直接下载到浏览器的「下载」文件夹。'}
-                </p>
-                <div className="settings-export-list">
-                  {EXPORT_ENTRIES.map((item) => (
-                    <div className="settings-export-item" key={item.category}>
-                      <span className="settings-export-icon">{item.icon}</span>
-                      <div className="settings-export-info">
-                        <div className="settings-export-title">{item.title}</div>
-                        <div className="settings-export-desc">{item.desc}</div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() =>
-                          window.dispatchEvent(
-                            new CustomEvent('week:open-export', { detail: { category: item.category } })
-                          )
-                        }
-                      >
-                        导出
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
             )}
 
             {/* 内联错误提示 */}

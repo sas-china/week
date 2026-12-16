@@ -983,15 +983,14 @@
     display: none;
   }
 
-  /* 底部导航重排：保存档案居中，其余按使用频率排布 */
+  /* 底部导航重排：家谱导出居中，其余按使用频率排布 */
   .nav-item-tree { order: 1; }
   .nav-item-persons { order: 2; }
-  .nav-item-save { order: 3; }
+  .nav-item-export { order: 3; }
   .nav-item-settings { order: 4; }
-  .nav-item-saveas { order: 5; }
-  .nav-item-home { order: 6; }
+  .nav-item-home { order: 5; }
 
-  .nav-item-save {
+  .nav-item-export {
     color: var(--color-accent);
     font-weight: 600;
   }
