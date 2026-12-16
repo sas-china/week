@@ -9,7 +9,7 @@ import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { exportTreeImage, type RenderScale } from '../utils/imageExport';
 import { exportTreeGraphHtml } from '../utils/htmlGraphExport';
 import { exportTreeHtml } from '../utils/htmlExport';
-import { exportFamilyBook, type BookExportOptions } from '../utils/bookExport';
+import { exportFamilyBook, BOOK_STYLE_INFO, type BookLayoutStyle, type BookExportOptions } from '../utils/bookExport';
 import { waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
 import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
@@ -119,14 +119,15 @@ export default function MainLayout() {
     [familyName]
   );
 
-  // 族谱排版导出：与 HTML 交互图谱一致的树形排布，整棵树缩放放入一页 A4 PDF
+  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式/图谱式）：传统五种为 A4 分页书册，图谱式为单页树形图谱
   const handleExportBook = useCallback(
-    async (options?: BookExportOptions) => {
+    async (style: BookLayoutStyle, options?: BookExportOptions) => {
       if (useFamilyStore.getState().webLocked) {
         setToast({ text: '请先输入保护密码解锁登录后再使用家谱导出。', type: 'error' });
         return 'cancelled' as const;
       }
-      return exportFamilyBook(`${familyName}-族谱排版.pdf`, options);
+      const label = BOOK_STYLE_INFO[style].label;
+      return exportFamilyBook(style, `${familyName}-族谱-${label}.pdf`, options);
     },
     [familyName]
   );
