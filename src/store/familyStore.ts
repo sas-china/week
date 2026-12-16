@@ -14,7 +14,7 @@ import {
   createAdoptiveGroupId,
   removePersonFromAdoptiveGroups,
 } from '../types';
-import { sha256, generateAnonymizedNames } from '../utils';
+import { sha256, generateAnonymizedNames, grantWebUnlock, webUnlockScope } from '../utils';
 import type { TreeLayoutMode } from '../utils/appPrefs';
 import {
   isTauri,
@@ -36,7 +36,7 @@ import {
 } from '../utils/tauri';
 import { rebaseMediaPathsToWorkspace } from '../utils/projectPortable';
 import { getSyncSettings, isSyncConfigured, remoteDirFor, ensureSyncKey } from '../utils/cloudSync';
-import type { ServerTarget } from '../utils/serverViewer';
+import { createServerProjectDir, type ServerTarget } from '../utils/serverViewer';
 import { saveRecentProjectsList } from '../utils/appSettings';
 import { migrateProjectData, type MigrationReport } from '../utils/dataMigration';
 import {
@@ -292,10 +292,23 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       persons: {},
     };
 
+    let serverTarget: ServerTarget | null = null;
+
     if (isTauri() && filePath) {
       // 必须调用 saveProjectFile 写入到工作文件夹根下的 project.json 中！
       saveProjectFile(filePath, JSON.stringify(project, null, 2))
         .catch((e) => console.error('新建时保存 project.json 失败:', e));
+    } else if (!isTauri()) {
+      // 网页版：新建家谱直接写入服务器数据目录（同名目录自动追加序号），避免只存在浏览器里服务器找不到
+      serverTarget = await createServerProjectDir(project, password || undefined);
+      if (password) {
+        grantWebUnlock(webUnlockScope(meta.familyName, serverTarget.name));
+      }
+      try {
+        saveProject(projectId, project);
+      } catch (e) {
+        console.error('新建时写入浏览器缓存失败:', e);
+      }
     } else {
       saveProject(projectId, project);
     }
@@ -320,7 +333,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       currentProjectId: projectId,
       currentFilePath: filePath || null,
       projectPassword: password || null,
-      serverTarget: null,
+      serverTarget,
       project,
       isDirty: false,
       recentProjects: filteredRecent.slice(0, 10),
