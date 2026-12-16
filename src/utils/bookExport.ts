@@ -716,7 +716,7 @@ export async function exportFamilyBook(
 </div>`;
 
   const footerHtml = `<div class="book-footer">
-  <span class="brand">${footerLogo}<span>由 ${BRAND_TEXT}（家谱软件）生成 · ${SLOGAN}</span></span>
+  <span class="brand">${footerLogo}<span>由 ${BRAND_TEXT}（Week）生成 · ${SLOGAN}</span></span>
 </div>`;
 
   // 离屏渲染根节点：所有页面在此完成排版再逐页截图

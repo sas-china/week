@@ -2798,51 +2798,6 @@ function TreePageContent() {
           >
             主视角：{perspectiveLabel}
           </button>
-          <button
-            className="btn btn-sm btn-secondary"
-            onClick={focusPerspective}
-            title="把视图移动并缩放到主视角人物（快捷键：空格）"
-            aria-keyshortcuts="Space"
-          >
-            定位主视角
-          </button>
-          <button
-            className="btn btn-sm btn-secondary"
-            onClick={() => {
-              const nextMode = treeLayoutMode === 'classic' ? 'aligned' : 'classic';
-              isModeSwitchRef.current = true;
-              setTreeLayoutMode(nextMode);
-              setTreeLayoutModeState(nextMode);
-
-              const targetLayout =
-                nextMode === 'aligned'
-                  ? project?.customLayoutAligned
-                  : (project?.customLayoutClassic || (!project?.customLayoutAligned ? project?.customLayout : undefined));
-              const targetHas = !!(targetLayout && Object.keys(targetLayout).length > 0);
-
-              if (targetHas) {
-                useDefaultLayoutRef.current = false;
-                applySavedCustomLayoutRef.current = true;
-                setIsDefaultLayoutView(false);
-              } else {
-                useDefaultLayoutRef.current = true;
-                applySavedCustomLayoutRef.current = false;
-                setIsDefaultLayoutView(true);
-              }
-            }}
-            title={`当前节点布局：${treeLayoutMode === 'classic' ? '经典模式（主脉居中、长幼错落）' : '同辈齐平（同高拉齐、从左到右）'}，点击切换`}
-          >
-            布局：{treeLayoutMode === 'classic' ? '经典模式' : '同辈齐平'}
-          </button>
-          {showSiblingSort && (
-            <button
-              className="btn btn-sm btn-secondary"
-              onClick={() => setSortPersonId(project?.meta.defaultPerspectiveId || persons[0]?.id || null)}
-              title="调整同辈兄弟姐妹的长幼顺序（出生日期未知时也能指定排行）"
-            >
-              同辈排序
-            </button>
-          )}
           <div className="custom-layout-btn-wrapper">
             <button
               className="btn btn-sm btn-secondary"
@@ -2903,6 +2858,51 @@ function TreePageContent() {
               </button>
             )}
           </div>
+          <button
+            className="btn btn-sm btn-secondary"
+            onClick={focusPerspective}
+            title="把视图移动并缩放到主视角人物（快捷键：空格）"
+            aria-keyshortcuts="Space"
+          >
+            定位主视角
+          </button>
+          <button
+            className="btn btn-sm btn-secondary"
+            onClick={() => {
+              const nextMode = treeLayoutMode === 'classic' ? 'aligned' : 'classic';
+              isModeSwitchRef.current = true;
+              setTreeLayoutMode(nextMode);
+              setTreeLayoutModeState(nextMode);
+
+              const targetLayout =
+                nextMode === 'aligned'
+                  ? project?.customLayoutAligned
+                  : (project?.customLayoutClassic || (!project?.customLayoutAligned ? project?.customLayout : undefined));
+              const targetHas = !!(targetLayout && Object.keys(targetLayout).length > 0);
+
+              if (targetHas) {
+                useDefaultLayoutRef.current = false;
+                applySavedCustomLayoutRef.current = true;
+                setIsDefaultLayoutView(false);
+              } else {
+                useDefaultLayoutRef.current = true;
+                applySavedCustomLayoutRef.current = false;
+                setIsDefaultLayoutView(true);
+              }
+            }}
+            title={`当前节点布局：${treeLayoutMode === 'classic' ? '经典模式（主脉居中、长幼错落）' : '同辈齐平（同高拉齐、从左到右）'}，点击切换`}
+          >
+            布局：{treeLayoutMode === 'classic' ? '经典模式' : '同辈齐平'}
+          </button>
+          {showSiblingSort && (
+            <button
+              className="btn btn-sm btn-secondary"
+              onClick={() => setSortPersonId(project?.meta.defaultPerspectiveId || persons[0]?.id || null)}
+              title="调整同辈兄弟姐妹的长幼顺序（出生日期未知时也能指定排行）"
+            >
+              同辈排序
+            </button>
+          )}
           <button
             className={`btn btn-sm btn-secondary ${showCoordinates ? 'btn-coordinates-active' : ''}`}
             onClick={() => setShowCoordinates(!showCoordinates)}

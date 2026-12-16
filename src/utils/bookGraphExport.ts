@@ -632,7 +632,7 @@ ${cardHtml}`;
     const diagramHtml = `<div class="bp-diagram" style="width:${plan.availW}px;height:${plan.availH}px;">
   <img class="bp-diagram-img" src="${stageUrl}" alt="" style="left:${offsetX}px;top:${offsetY}px;width:${diagramW}px;height:${diagramH}px;">
 </div>`;
-    const footerHtml = `<div class="bp-footer" style="height:${FOOTER_H}px;">${footerLogo}<span>由 ${BRAND_TEXT}（家谱软件）生成 · ${SLOGAN}</span></div>`;
+    const footerHtml = `<div class="bp-footer" style="height:${FOOTER_H}px;">${footerLogo}<span>由 ${BRAND_TEXT}（Week）生成 · ${SLOGAN}</span></div>`;
 
     onProgress?.('正在排版单页 PDF…');
     const page = document.createElement('div');
