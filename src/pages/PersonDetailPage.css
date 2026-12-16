@@ -2,6 +2,7 @@
 
 .person-detail-page {
   padding: var(--space-8);
+  width: 100%;
   max-width: 960px;
   margin: 0 auto;
   animation: fadeIn var(--transition-normal) ease;

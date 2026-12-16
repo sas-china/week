@@ -2,6 +2,7 @@
 
 .settings-page {
   padding: var(--space-6) var(--space-8);
+  width: 100%;
   max-width: 1200px;
   margin: 0 auto;
   animation: fadeIn var(--transition-normal) ease;
