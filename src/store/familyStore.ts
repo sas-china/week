@@ -395,7 +395,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
 
     const meta: FamilyMeta = {
       ...makeDefaultMeta(surname),
-      familyName: customFamilyName || `${surname}氏-Week`,
+      familyName: customFamilyName || `${surname}氏-谱脉`,
       hasPassword: !!password,
       passwordHash,
       createdAt: now,

@@ -13,7 +13,7 @@ use tauri::Manager;
 #[tauri::command(async)]
 fn select_yrj_file_path_for_save(default_name: String) -> Result<Option<String>, String> {
     let file = rfd::FileDialog::new()
-        .add_filter("Week工程文件 (*.yrj)", &["yrj"])
+        .add_filter("谱脉工程文件 (*.yrj)", &["yrj"])
         .set_file_name(&default_name)
         .save_file();
 
@@ -47,7 +47,7 @@ fn select_export_file_path(
 #[tauri::command]
 fn select_yrj_file_path_for_open() -> Result<Option<String>, String> {
     let file = rfd::FileDialog::new()
-        .add_filter("Week工程与文件包 (*.yrp;*.yrj)", &["yrp", "yrj"])
+        .add_filter("谱脉工程与文件包 (*.yrp;*.yrj)", &["yrp", "yrj"])
         .pick_file();
 
     Ok(file.map(|p| p.to_string_lossy().into_owned()))
@@ -286,7 +286,7 @@ fn create_unique_project_workspace(
 
     let base = base_name.trim();
     let base = if base.is_empty() {
-        "Week家谱"
+        "谱脉家谱"
     } else {
         base
     };
@@ -447,7 +447,7 @@ fn resolve_workspace_dir(path: String) -> Result<String, String> {
     match subs.len() {
         1 => Ok(subs[0].to_string_lossy().into_owned()),
         0 => Err(
-            "这个文件夹里没有找到Week工程数据（project.yrp、旧版 project.json 或导出的 .json）"
+            "这个文件夹里没有找到谱脉工程数据（project.yrp、旧版 project.json 或导出的 .json）"
                 .to_string(),
         ),
         _ => Err("该文件夹下有多个家谱档案，请直接选择其中一个子文件夹".to_string()),
@@ -567,7 +567,7 @@ fn load_project_file(
 ) -> Result<LoadProjectResult, String> {
     let dir = PathBuf::from(&workspace_path);
     let file_path = find_project_file(&dir)
-        .ok_or_else(|| format!("在 {} 中未找到Week工程数据", workspace_path))?;
+        .ok_or_else(|| format!("在 {} 中未找到谱脉工程数据", workspace_path))?;
 
     if file_path.file_name().and_then(|name| name.to_str())
         == Some(project_file::LEGACY_PROJECT_FILE_NAME)
@@ -790,7 +790,7 @@ fn is_yrj_file_encrypted(path: String) -> Result<bool, String> {
         .map_err(|e| format!("读取文件头失败: {}", e))?;
 
     if &header[0..8] != b"YIRANJI\0" {
-        return Err("无效的Week工程文件格式".to_string());
+        return Err("无效的谱脉工程文件格式".to_string());
     }
 
     let flags = header[12];

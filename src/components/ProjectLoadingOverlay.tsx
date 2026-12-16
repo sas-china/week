@@ -44,7 +44,7 @@ export default function ProjectLoadingOverlay() {
           <img src="/week-logo.png" alt="" className="project-loading-logo" draggable={false} />
         </div>
 
-        <div className="project-loading-app">Week</div>
+        <div className="project-loading-app">谱脉</div>
         <h2 className="project-loading-title">正在载入家谱档案</h2>
 
         {detail && (

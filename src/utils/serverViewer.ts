@@ -1,4 +1,4 @@
-// Week — 网页端服务器档案读写
+// 谱脉 — 网页端服务器档案读写
 //
 // 支持两种服务器存储格式：
 //   1. 单文件 .yrj（桌面版「另存为 → YRJ 档案」导出的容器格式）
@@ -216,7 +216,7 @@ export async function deleteServerMedia(renderUrl: string): Promise<void> {
 /** 解包 .yrj 字节流（必要时用密码解密），返回可直接渲染的工程数据 */
 export async function unpackYrjBytes(bytes: Uint8Array<ArrayBuffer>, password?: string): Promise<FamilyProject> {
   if (bytes.length <= HEADER_SIZE || !MAGIC.every((b, i) => bytes[i] === b)) {
-    throw new Error('不是有效的Week YRJ 档案文件');
+    throw new Error('不是有效的谱脉 YRJ 档案文件');
   }
   const flags = bytes[12];
   const encrypted = (flags & 1) === 1;
@@ -336,7 +336,7 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
     const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
-    if (!project.meta || !project.persons) throw new Error('不是有效的Week家谱档案');
+    if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
     // 媒体直接引用服务器 URL（不占内存），同时记录映射供保存时还原
     rewriteMediaPaths(project, (original) => {
       const rel = extractMediaRel(original);
@@ -355,7 +355,7 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
     return unpackYrjBytes(bytes, password);
   }
   const project = JSON.parse(new TextDecoder().decode(bytes)) as FamilyProject;
-  if (!project.meta || !project.persons) throw new Error('不是有效的Week家谱 JSON 文件');
+  if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱 JSON 文件');
   return project;
 }
 
@@ -479,8 +479,8 @@ function sanitizeDirName(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^[.\s]+|[.\s]+$/g, '');
-  const name = cleaned.slice(0, 60).trim() || 'Week家谱';
-  return name === '.' || name === '..' ? 'Week家谱' : name;
+  const name = cleaned.slice(0, 60).trim() || '谱脉家谱';
+  return name === '.' || name === '..' ? '谱脉家谱' : name;
 }
 
 /**
@@ -488,7 +488,7 @@ function sanitizeDirName(raw: string): string {
  * （<家谱名>/project.yrp + sync.json），目录重名时自动追加序号（-2、-3…）。
  */
 export async function createServerProjectDir(project: FamilyProject, password?: string): Promise<ServerTarget> {
-  const fallbackName = project.meta?.surname ? `${project.meta.surname}氏家谱` : 'Week家谱';
+  const fallbackName = project.meta?.surname ? `${project.meta.surname}氏家谱` : '谱脉家谱';
   const base = sanitizeDirName(project.meta?.familyName || fallbackName);
 
   let existingNames: string[] = [];

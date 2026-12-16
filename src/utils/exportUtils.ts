@@ -9,11 +9,11 @@ import { selectExportFilePath, writeBinaryFile, isTauri } from './tauri';
 // ==================== 品牌标识常量 ====================
 
 /** 品牌角标文字 */
-export const BRAND_TEXT = 'Week';
+export const BRAND_TEXT = '谱脉';
 /** 软件官网 */
 export const BRAND_WEBSITE = 'https://github.com/hcllmsx/yiranji';
 /** 文件元数据中的软件标识 */
-export const BRAND_AUTHOR = 'Week (Yiranji)';
+export const BRAND_AUTHOR = '谱脉 (Yiranji)';
 /** 品牌 logo 资源地址（public 目录） */
 export const BRAND_LOGO_URL = '/week-logo.png';
 

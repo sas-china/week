@@ -1,6 +1,6 @@
-// Week — GEDCOM 5.5.1 家谱标准格式导入 / 导出
+// 谱脉 — GEDCOM 5.5.1 家谱标准格式导入 / 导出
 //
-// 导入：解析 .ged（GEDCOM 5.5.1）文件，映射为 Week 的 FamilyProject 人员与关系模型；
+// 导入：解析 .ged（GEDCOM 5.5.1）文件，映射为 谱脉 的 FamilyProject 人员与关系模型；
 // 导出：把 FamilyProject 写成通用的 GEDCOM 5.5.1（UTF-8）文本，可被其他家谱软件读取。
 
 import { v4 as uuidv4 } from 'uuid';
@@ -320,7 +320,7 @@ export interface GedcomImportResult {
   familyCount: number;
 }
 
-/** 解析 GEDCOM 文本为 Week 家谱工程 */
+/** 解析 GEDCOM 文本为 谱脉 家谱工程 */
 export function parseGedcomText(text: string, options: GedcomImportOptions = {}): GedcomImportResult {
   const records = parseGedcomNodes(text);
   const noteRecords = new Map<string, GedNode>();
@@ -674,7 +674,7 @@ export function parseGedcomText(text: string, options: GedcomImportOptions = {})
     }
     surname = best || '家';
   }
-  const familyName = options.familyName?.trim() || `${surname}氏-Week`;
+  const familyName = options.familyName?.trim() || `${surname}氏-谱脉`;
 
   const meta: FamilyMeta = {
     version: CURRENT_DATA_VERSION,
@@ -876,8 +876,8 @@ export function exportProjectToGedcom(project: FamilyProject): string {
   const today = formatGedcomDate(new Date().toISOString()) || '01 JAN 2000';
   lines.push(
     '0 HEAD',
-    '1 SOUR WEEK',
-    '2 NAME Week',
+    '1 SOUR PUMAI',
+    '2 NAME 谱脉',
     '2 VERS 1.0',
     '1 GEDC',
     '2 VERS 5.5.1',
@@ -886,7 +886,7 @@ export function exportProjectToGedcom(project: FamilyProject): string {
     '1 SUBM @U1@',
     `1 DATE ${today}`,
     '0 @U1@ SUBM',
-    '1 NAME Week'
+    '1 NAME 谱脉'
   );
 
   const cleanNamePart = (value?: string) => singleLine(value || '').replace(/\//g, '／');

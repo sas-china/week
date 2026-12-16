@@ -122,7 +122,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           # 大标题规范：<项目名称> v<版本号>，不带 owner/ 前缀
-          name: 'Week v${{ steps.build_notes.outputs.version }}'
+          name: '谱脉 v${{ steps.build_notes.outputs.version }}'
           body_path: release_notes.txt
           draft: false
           prerelease: false

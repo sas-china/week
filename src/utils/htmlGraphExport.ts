@@ -1,4 +1,4 @@
-// Week — 家谱 HTML 图谱导出（只读交互版）
+// 谱脉 — 家谱 HTML 图谱导出（只读交互版）
 //
 // 与 htmlExport.ts 的「大纲/思维导图」不同，这里导出的是**卡片脉络图**：
 // - 与家谱树一致的代际分层、夫妻同块、父子/母子共用连线
@@ -337,9 +337,9 @@ function renderCard(
 async function buildBadgeHtml(): Promise<string> {
   const logoDataUrl = await fetchAsDataUrl(BRAND_LOGO_URL);
   const logoImg = logoDataUrl
-    ? `<img src="${logoDataUrl}" alt="Week" style="width:18px;height:18px;border-radius:4px;display:block;">`
+    ? `<img src="${logoDataUrl}" alt="谱脉" style="width:18px;height:18px;border-radius:4px;display:block;">`
     : '';
-  return `<a href="${BRAND_WEBSITE}" target="_blank" rel="noopener noreferrer" title="Week · ${BRAND_WEBSITE}">
+  return `<a href="${BRAND_WEBSITE}" target="_blank" rel="noopener noreferrer" title="谱脉 · ${BRAND_WEBSITE}">
     ${logoImg}<span>由 ${BRAND_TEXT} 生成</span>
   </a>`.trim();
 }
@@ -508,7 +508,7 @@ export async function buildGraphHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="${BRAND_AUTHOR}">
 <meta name="author" content="${BRAND_AUTHOR}">
-<meta name="description" content="${safeTitle} · 家谱图谱 · 由Week (Yiranji) 生成 · ${BRAND_WEBSITE}">
+<meta name="description" content="${safeTitle} · 家谱图谱 · 由谱脉 (Yiranji) 生成 · ${BRAND_WEBSITE}">
 <title>${safeTitle} · 家谱图谱</title>
 <style>
 * { box-sizing: border-box; }

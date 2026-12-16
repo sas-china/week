@@ -1,4 +1,4 @@
-// Week — 家谱导出 HTML（思维导图 / 大纲形态）
+// 谱脉 — 家谱导出 HTML（思维导图 / 大纲形态）
 //
 // 不做卡片图谱、不做坐标计算：以最年长的祖先为根，子女逐级向右缩进，
 // 输出纯静态的嵌套列表（标准 CSS 树形连接线，全员展开状态）。
@@ -177,11 +177,11 @@ function renderBranch(
 async function buildBadgeHtml(): Promise<string> {
   const logoDataUrl = await fetchAsDataUrl(BRAND_LOGO_URL);
   const logoImg = logoDataUrl
-    ? `<img src="${logoDataUrl}" alt="Week" style="width:18px;height:18px;border-radius:4px;display:block;">`
+    ? `<img src="${logoDataUrl}" alt="谱脉" style="width:18px;height:18px;border-radius:4px;display:block;">`
     : '';
   return `
   <a href="${BRAND_WEBSITE}" target="_blank" rel="noopener noreferrer"
-     title="Week · ${BRAND_WEBSITE}"
+     title="谱脉 · ${BRAND_WEBSITE}"
      style="display:inline-flex;align-items:center;gap:7px;text-decoration:none;opacity:0.75;">
     ${logoImg}
     <span style="font-size:13px;font-weight:500;color:rgba(80,68,55,0.75);line-height:1;">由 ${BRAND_TEXT} 生成</span>
@@ -302,7 +302,7 @@ export async function exportTreeHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="${BRAND_AUTHOR}">
 <meta name="author" content="${BRAND_AUTHOR}">
-<meta name="description" content="${safeTitle} · 家谱 · 由Week (Yiranji) 生成 · ${BRAND_WEBSITE}">
+<meta name="description" content="${safeTitle} · 家谱 · 由谱脉 (Yiranji) 生成 · ${BRAND_WEBSITE}">
 <title>${safeTitle} · 家谱</title>
 <style>
 * { box-sizing: border-box; }

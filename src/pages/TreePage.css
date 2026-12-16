@@ -89,6 +89,7 @@
 }
 
 .tree-container {
+  position: relative;
   flex: 1;
   background-color: var(--color-bg);
   background-image:
@@ -97,6 +98,26 @@
   /* iOS 长按节点时不弹系统原生的选择/复制菜单，交给自研长按菜单处理 */
   -webkit-touch-callout: none;
   -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 底部技术支持提示：低对比度融入画布背景，不干扰家谱树操作 */
+.tree-contact-note {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  z-index: 4;
+  max-width: calc(100% - 32px);
+  font-size: 11px;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+  color: var(--color-text-tertiary);
+  opacity: 0.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
   user-select: none;
 }
 

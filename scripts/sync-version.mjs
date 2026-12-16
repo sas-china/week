@@ -147,8 +147,8 @@ if (fs.existsSync(cargoLockPath)) {
 const nsisHooksPath = path.join(rootDir, 'src-tauri', 'nsis-hooks.nsh');
 if (fs.existsSync(nsisHooksPath)) {
   const replaced = fs.readFileSync(nsisHooksPath, 'utf8').replace(
-    /Caption "Week v[^"]*"/,
-    `Caption "Week v${version}"`
+    /Caption "谱脉 v[^"]*"/,
+    `Caption "谱脉 v${version}"`
   );
   fs.writeFileSync(nsisHooksPath, replaced);
 } else {
