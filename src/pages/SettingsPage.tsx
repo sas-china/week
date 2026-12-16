@@ -10,8 +10,8 @@ import {
 import {
   getTreeLayoutMode,
   setTreeLayoutMode,
-  shouldShowSampleEntry,
-  setSampleEntryEnabled,
+  getLockPersonPositions,
+  setLockPersonPositions,
   getOperatorName,
   setOperatorName,
   type TreeLayoutMode,
@@ -79,12 +79,12 @@ export default function SettingsPage() {
     setTreeLayoutMode(mode);
   };
 
-  // 首页示例家谱入口开关
-  const [sampleEntryEnabled, setSampleEntryEnabledState] = useState<boolean>(() => shouldShowSampleEntry(__APP_VERSION__));
-  const handleToggleSampleEntry = (enabled: boolean) => {
-    setSampleEntryEnabled(enabled, __APP_VERSION__);
-    setSampleEntryEnabledState(enabled);
-    showToast(enabled ? '已开启！返回首页将显示「示例家谱」' : '已关闭首页「示例家谱」入口', 'success');
+  // 锁定人员位置：开启后家谱树中的人员卡片不可拖动
+  const [lockPersonPositions, setLockPersonPositionsState] = useState<boolean>(() => getLockPersonPositions());
+  const handleToggleLockPositions = (locked: boolean) => {
+    setLockPersonPositions(locked);
+    setLockPersonPositionsState(locked);
+    showToast(locked ? '已锁定人员位置，家谱树中的人员卡片不可拖动' : '已解除人员位置锁定，可拖动卡片调整位置', 'success');
   };
 
   // 操作日志：修改人署名与日志列表
@@ -133,7 +133,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     return subscribeSettings(() => {
-      setSampleEntryEnabledState(shouldShowSampleEntry(__APP_VERSION__));
+      setLockPersonPositionsState(getLockPersonPositions());
       setTreeLayoutModeState(getTreeLayoutMode());
     });
   }, []);
@@ -621,20 +621,20 @@ export default function SettingsPage() {
                   </div>
                 </div>
 
-                {/* 首页示例家谱入口开关 */}
+                {/* 锁定人员位置开关 */}
                 <div className="settings-subgroup" style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px dashed var(--color-border-light)' }}>
                   <div className="toggle-setting-row">
                     <div className="toggle-setting-info">
-                      <span className="toggle-setting-title">首页显示「示例家谱」入口</span>
+                      <span className="toggle-setting-title">锁定人员位置</span>
                       <span className="toggle-setting-desc">
-                        开启后将在首页常驻显示示例家谱按钮，但按过一次后依然会隐藏，需要在此重新激活。
+                        开启后家谱树中的人员卡片将被固定，无法通过拖拽移动位置，避免误触打乱排布；关闭后可正常拖动调整。
                       </span>
                     </div>
-                    <label className="ios-switch" title="控制首页是否显示示例家谱入口">
+                    <label className="ios-switch" title="锁定或解除锁定家谱树人员位置">
                       <input
                         type="checkbox"
-                        checked={sampleEntryEnabled}
-                        onChange={(e) => handleToggleSampleEntry(e.target.checked)}
+                        checked={lockPersonPositions}
+                        onChange={(e) => handleToggleLockPositions(e.target.checked)}
                       />
                       <span className="ios-slider" />
                     </label>

@@ -14,6 +14,8 @@ export { getAppPrefs, saveAppPrefs };
 
 /** 家谱树节点布局变更事件（通知 TreePage 重建图） */
 export const TREE_LAYOUT_MODE_EVENT = 'yiranji-tree-layout-mode-changed';
+/** 家谱树人员位置锁定变更事件（通知 TreePage 切换拖拽开关） */
+export const TREE_POSITION_LOCK_EVENT = 'yiranji-tree-position-lock-changed';
 
 /** 读取默认保存目录（未设置返回空字符串） */
 export function getDefaultSaveDir(): string {
@@ -51,6 +53,22 @@ export function setTreeLayoutMode(mode: TreeLayoutMode) {
   saveAppPrefs(prefs);
   try {
     window.dispatchEvent(new CustomEvent(TREE_LAYOUT_MODE_EVENT, { detail: mode }));
+  } catch {
+    // 环境不支持 CustomEvent 时忽略
+  }
+}
+
+/** 读取是否锁定家谱树人员位置（未设置默认不锁定） */
+export function getLockPersonPositions(): boolean {
+  return getAppPrefs().lockPersonPositions === true;
+}
+
+/** 设置是否锁定家谱树人员位置，并广播变更事件（TreePage 监听后切换拖拽开关） */
+export function setLockPersonPositions(locked: boolean) {
+  const prefs = { ...getAppPrefs(), lockPersonPositions: locked };
+  saveAppPrefs(prefs);
+  try {
+    window.dispatchEvent(new CustomEvent(TREE_POSITION_LOCK_EVENT, { detail: locked }));
   } catch {
     // 环境不支持 CustomEvent 时忽略
   }
