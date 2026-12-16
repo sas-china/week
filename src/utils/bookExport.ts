@@ -45,7 +45,7 @@ export const BOOK_STYLE_INFO: Record<BookLayoutStyle, { label: string; desc: str
   },
   graph: {
     label: '图谱式',
-    desc: '参考 HTML 交互图谱：夫妻并列同块、父子折线相连，整棵树自动缩放放入一页 A4（横向或纵向自适应）。',
+    desc: '参考 HTML 交互图谱：夫妻并列同块、父子折线相连，整棵树自动缩放放入一页 A4（横纵自适应）。',
   },
 };
 

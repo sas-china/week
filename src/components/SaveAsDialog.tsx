@@ -45,7 +45,7 @@ const CATEGORY_OPTIONS: Array<{
   { id: 'yrj', icon: '🗂️', title: 'YRJ 档案', brief: '完整档案可再编辑' },
   { id: 'image', icon: '🖼️', title: '图片', brief: 'PNG · JPG' },
   { id: 'html', icon: '🌐', title: 'HTML 网页', brief: '交互图谱 · 层级大纲' },
-  { id: 'book', icon: '📖', title: '族谱排版', brief: 'PDF 成书 · 欧式/苏式/宝塔式/牒记式/现代式/图谱式' },
+  { id: 'book', icon: '📖', title: '族谱排版', brief: 'PDF 成书 · 六种版式' },
   { id: 'ged', icon: '🧾', title: 'GEDCOM', brief: '国际通用家谱交换格式 (.ged)' },
   ...(!isTauri()
     ? [
