@@ -583,6 +583,17 @@ function TreePageContent() {
   // 锁定人员位置：开启后不可拖动节点，避免误触打乱排布
   const [lockPersonPositions, setLockPersonPositionsState] = useState<boolean>(() => getLockPersonPositions());
   const lockPersonPositionsRef = useRef(lockPersonPositions);
+  // 是否为窄屏（手机端）：用于降低最小缩放并让初始视口适配整棵树
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches
+  );
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 768px)');
+    const handleChange = () => setIsCompactViewport(media.matches);
+    handleChange();
+    media.addEventListener('change', handleChange);
+    return () => media.removeEventListener('change', handleChange);
+  }, []);
   // 模式切换标识（防止模式切换时把前一个模式的屏幕实时位置覆盖到新模式）
   const isModeSwitchRef = useRef(false);
 
@@ -2464,6 +2475,7 @@ function TreePageContent() {
 
     // 尊重系统的“减少动态效果”设置：直接落到目标视角，不做过渡
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const compactViewport = window.matchMedia('(max-width: 768px)').matches;
     const perspectiveId = project?.meta.defaultPerspectiveId;
     const projectKey = currentProjectId || 'default';
     const isFirstEntryOfSession = !autoFocusedProjectIds.has(projectKey);
@@ -2477,7 +2489,12 @@ function TreePageContent() {
           canPersistViewportRef.current = true;
           return;
         }
-        // 没有历史视口（如旧版本升级上来的用户）：直接落到主视角
+        // 没有历史视口（如旧版本升级上来的用户）：手机端适应整棵树，桌面端直接落到主视角
+        if (compactViewport) {
+          fitView({ padding: 0.08, maxZoom: 1 });
+          canPersistViewportRef.current = true;
+          return;
+        }
         const focusNode = getNodes().find((n) => n.id === perspectiveId);
         if (focusNode) {
           // nodeOrigin 为 [0.5, 0.5]，节点坐标即其中心，直接居中即可
@@ -2495,6 +2512,11 @@ function TreePageContent() {
       // ====== 本次运行首次进入：第一幕整棵树全局视图 → 第二幕聚焦主视角 ======
       autoFocusedProjectIds.add(projectKey);
       canPersistViewportRef.current = true;
+      // 手机屏幕较窄，开场直接适应整棵树，避免聚焦放大后画面被裁切
+      if (compactViewport) {
+        fitView({ padding: 0.08, maxZoom: 1 });
+        return;
+      }
       fitView({ padding: 0.3 });
 
       // 再等一帧，等视口变更落到 DOM 后再读实际缩放值
@@ -2976,7 +2998,7 @@ function TreePageContent() {
             'controls.fitView.ariaLabel': '适应窗口',
             'controls.interactive.ariaLabel': '锁定/解锁画布',
           }}
-          minZoom={0.2}
+          minZoom={isCompactViewport ? 0.02 : 0.2}
           maxZoom={2}
           nodesDraggable={!lockPersonPositions}
           proOptions={{ hideAttribution: true }}
