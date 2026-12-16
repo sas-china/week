@@ -1,7 +1,10 @@
 /* 家谱树页样式 */
 
 .tree-page {
-  height: 100vh;
+  /* 在 .main-content 的纵向 flex 布局中填满剩余高度，
+     只读横幅出现时页面随之收缩，右下角缩略图不会超出视口 */
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -1157,10 +1160,10 @@
 
 /* ==================== 移动端适配（≤768px） ==================== */
 @media (max-width: 768px) {
-  /* 底部导航占 58px，树页高度相应扣减 */
+  /* 高度由 .main-content flex 布局分配（底部导航占位已含在 padding 中），
+     只读横幅出现时自动收缩，不产生溢出 */
   .tree-page {
-    height: calc(100vh - 58px - env(safe-area-inset-bottom, 0px));
-    height: calc(100dvh - 58px - env(safe-area-inset-bottom, 0px));
+    height: auto;
   }
 
   .tree-toolbar {

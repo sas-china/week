@@ -111,6 +111,17 @@
   color: var(--color-text-secondary);
 }
 
+/* 只读模式下被禁用的导航项（如软件设置） */
+.sidebar-nav-item.nav-item-locked {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.sidebar-nav-item.nav-item-locked:hover {
+  background-color: transparent;
+  color: var(--color-text-secondary);
+}
+
 .sidebar-nav-item .nav-icon {
   font-size: var(--text-lg);
   width: 24px;
@@ -186,6 +197,11 @@
   flex: 1;
   margin-left: var(--sidebar-width);
   min-height: 100vh;
+  /* 纵向弹性布局：顶部横幅（只读提示等）与页面共享一屏高度，
+     树页等页面以 flex:1 填满剩余空间，避免横幅把页面撑出视口 */
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .page-container {
@@ -1038,6 +1054,7 @@
     margin-left: 0;
     /* 解除 flex 项 min-width:auto，避免内部滚动工具条把整页撑宽 */
     min-width: 0;
+    min-height: 100dvh;
     padding-bottom: calc(58px + env(safe-area-inset-bottom, 0px));
   }
 

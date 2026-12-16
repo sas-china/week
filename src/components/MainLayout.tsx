@@ -1,4 +1,4 @@
-import { Outlet, NavLink, useNavigate } from 'react-router-dom';
+import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFamilyStore } from '../store/familyStore';
 import { isTauri, openUrl } from '../utils/tauri';
@@ -32,6 +32,7 @@ export default function MainLayout() {
     setWebLocked,
   } = useFamilyStore();
   const navigate = useNavigate();
+  const location = useLocation();
 
   // 云端有更新时的顶部提示条
   const [remoteBanner, setRemoteBanner] = useState<RemoteSyncMeta | null>(null);
@@ -63,6 +64,14 @@ export default function MainLayout() {
     window.addEventListener('week:open-export', onOpenExport);
     return () => window.removeEventListener('week:open-export', onOpenExport);
   }, []);
+
+  // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
+  useEffect(() => {
+    if (webLocked && location.pathname === '/settings') {
+      setToast({ text: '只读模式下暂不能进入软件设置，请先输入密码解锁编辑。', type: 'error' });
+      navigate('/tree', { replace: true });
+    }
+  }, [webLocked, location.pathname, navigate]);
 
   useEffect(() => {
     if (toast) {
@@ -277,15 +286,29 @@ export default function MainLayout() {
 
           <hr className="divider" style={{ margin: '8px 12px' }} />
 
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              `sidebar-nav-item nav-item-settings ${isActive ? 'active' : ''}`
-            }
-          >
-            <span className="nav-icon">⚙️</span>
-            <span>软件设置</span>
-          </NavLink>
+          {webLocked ? (
+            <button
+              type="button"
+              className="sidebar-nav-item nav-item-settings nav-item-locked"
+              title="只读模式下暂不能进入软件设置，请先解锁编辑"
+              onClick={() =>
+                setToast({ text: '只读模式下暂不能进入软件设置，请先输入密码解锁编辑。', type: 'error' })
+              }
+            >
+              <span className="nav-icon">⚙️</span>
+              <span>软件设置</span>
+            </button>
+          ) : (
+            <NavLink
+              to="/settings"
+              className={({ isActive }) =>
+                `sidebar-nav-item nav-item-settings ${isActive ? 'active' : ''}`
+              }
+            >
+              <span className="nav-icon">⚙️</span>
+              <span>软件设置</span>
+            </NavLink>
+          )}
 
           {/* 退出登录：保存当前档案并返回欢迎页（数据导出已移至软件设置内） */}
           <button className="sidebar-nav-item nav-item-home" onClick={() => setLogoutOpen(true)}>
