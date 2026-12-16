@@ -189,7 +189,7 @@ export default function WelcomePage() {
     try {
       const serverProject = await loadServerProject(latest);
       await importProjectFromJSON(serverProject);
-      // 记录服务器保存目标：之后「保存档案」直接写回服务器
+      // 记录服务器保存目标：之后修改会自动保存回服务器
       setServerTarget({ kind: latest.kind, name: latest.fileName });
       applyWebReadOnly(serverProject);
       void recordAuditLog(
@@ -837,7 +837,7 @@ export default function WelcomePage() {
                   lineHeight: '1.5',
                 }}
               >
-                网页版支持在线编辑，点击侧边栏「保存档案」即可直接保存回服务器
+                网页版支持在线编辑，修改会自动保存回服务器，刷新即可看到
               </div>
             </>
           )}

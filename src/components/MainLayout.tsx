@@ -12,7 +12,7 @@ import { exportTreeHtml } from '../utils/htmlExport';
 import { exportFamilyBook, BOOK_STYLE_INFO, type BookLayoutStyle } from '../utils/bookExport';
 import { waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
-import SaveAsDialog, { type NotifyFn, type HtmlExportStyle, type ExportCategory } from './SaveAsDialog';
+import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
 import DataMigrationDialog from './DataMigrationDialog';
 import './MainLayout.css';
 
@@ -23,8 +23,8 @@ export default function MainLayout() {
   const {
     project,
     currentFilePath,
-    saveCurrentProject,
     saveProjectAs,
+    flushPendingSave,
     closeProject,
     serverTarget,
     webLocked,
@@ -42,25 +42,14 @@ export default function MainLayout() {
   const [unlockErr, setUnlockErr] = useState('');
   const [unlocking, setUnlocking] = useState(false);
 
-  // 数据导出弹窗与结果通知（toast）
+  // 家谱导出弹窗与结果通知（toast）
   const [saveAsOpen, setSaveAsOpen] = useState(false);
-  const [exportCategory, setExportCategory] = useState<ExportCategory | undefined>(undefined);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // 退出登录确认弹窗
-  const [logoutOpen, setLogoutOpen] = useState(false);
-
-  // 软件设置 → 数据导出：页面内通过事件请求打开导出弹窗并预选类别
-  useEffect(() => {
-    const onOpenExport = (e: Event) => {
-      const detail = (e as CustomEvent<{ category?: ExportCategory }>).detail;
-      setExportCategory(detail?.category);
-      setSaveAsOpen(true);
-    };
-    window.addEventListener('week:open-export', onOpenExport);
-    return () => window.removeEventListener('week:open-export', onOpenExport);
-  }, []);
+  // 退出登录后停留在当前页面，侧边栏按钮切换为「返回首页」，再次点击才返回欢迎页
+  const [loggedOut, setLoggedOut] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
   useEffect(() => {
@@ -134,32 +123,8 @@ export default function MainLayout() {
     return null;
   }
 
-  const handleSave = async () => {
-    if (webLocked) {
-      setToast({ text: '当前为只读模式，请先在页面顶部输入保护密码解锁编辑。', type: 'error' });
-      return;
-    }
-    try {
-      if (isTauri() && !currentFilePath) {
-        const ok = await saveProjectAs();
-        if (ok) {
-          notify('档案已成功保存！', 'success');
-        }
-      } else {
-        await saveCurrentProject();
-        notify(
-          isTauri()
-            ? '档案已成功保存！'
-            : serverTarget
-              ? `已保存到服务器档案「${serverTarget.name}」！`
-              : '已保存到浏览器缓存；如需同步到服务器，请用「软件设置 → 数据导出 → YRJ 档案」导出后上传。',
-          'success'
-        );
-      }
-    } catch (err) {
-      console.error('保存档案失败:', err);
-      notify(`保存档案失败：${(err as Error)?.message || '未知错误'}`, 'error');
-    }
+  const handleOpenExport = () => {
+    setSaveAsOpen(true);
   };
 
   const closeUnlockDialog = () => {
@@ -186,7 +151,7 @@ export default function MainLayout() {
       // 解锁状态保活 4 小时：期间刷新页面无需重新输入密码
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
-      setToast({ text: '已解锁，现在可以编辑并保存档案（4 小时内刷新无需重新解锁）。', type: 'success' });
+      setToast({ text: '已解锁，现在可以编辑，修改会自动保存（4 小时内刷新无需重新解锁）。', type: 'success' });
       void recordAuditLog('解锁编辑', `输入保护密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
         serverTarget,
         workspacePath: currentFilePath,
@@ -197,21 +162,54 @@ export default function MainLayout() {
     }
   };
 
-  // 退出登录：保存未提交修改、清除本档案的网页解锁状态并返回欢迎页
+  // 退出登录：只落盘修改、记录日志、清理解锁状态并停留在当前页面，不返回首页
   const handleLogout = async () => {
-    const ctx = {
-      serverTarget,
-      workspacePath: currentFilePath,
-      familyName: project?.meta.familyName,
-    };
-    await recordAuditLog('退出登录', `退出家谱「${project?.meta.familyName || '家谱'}」`, ctx);
-    revokeWebUnlock(webUnlockScope(project?.meta.familyName, serverTarget?.name));
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      const ctx = {
+        serverTarget,
+        workspacePath: currentFilePath,
+        familyName: project?.meta.familyName,
+      };
+      try {
+        await flushPendingSave();
+      } catch (err) {
+        console.error('退出登录前保存失败:', err);
+        notify(`未提交的修改保存失败，暂未退出登录：${(err as Error)?.message || '未知错误'}`, 'error');
+        return;
+      }
+      await recordAuditLog('退出登录', `退出家谱「${project?.meta.familyName || '家谱'}」`, ctx);
+      revokeWebUnlock(webUnlockScope(project?.meta.familyName, serverTarget?.name));
+      const latest = useFamilyStore.getState();
+      const lockedByPassword = !isTauri() && !!latest.project?.meta.hasPassword;
+      if (lockedByPassword) {
+        latest.setWebLocked(true);
+      }
+      setLoggedOut(true);
+      notify(
+        `${lockedByPassword ? '已退出登录并进入只读浏览模式，输入保护密码可重新解锁编辑' : '已退出登录'}；再次点击「返回首页」回到欢迎页`,
+        'info'
+      );
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  // 返回首页：落盘未提交修改、清空当前家谱并回到欢迎页（不自动打开最新家谱）
+  const handleReturnHome = async () => {
+    try {
+      await flushPendingSave();
+    } catch (err) {
+      console.error('返回首页前保存失败:', err);
+      notify(`未提交的修改保存失败，暂未返回首页：${(err as Error)?.message || '未知错误'}`, 'error');
+      return;
+    }
     try {
       sessionStorage.setItem(SKIP_AUTO_OPEN_KEY, '1');
     } catch {
       // 存储不可用时忽略
     }
-    setLogoutOpen(false);
     closeProject();
     navigate('/');
   };
@@ -250,9 +248,9 @@ export default function MainLayout() {
             <span>人员列表</span>
           </NavLink>
 
-          <button className="sidebar-nav-item nav-item-save" onClick={handleSave}>
-            <span className="nav-icon">💾</span>
-            <span>保存档案</span>
+          <button className="sidebar-nav-item nav-item-export" onClick={handleOpenExport}>
+            <span className="nav-icon">📤</span>
+            <span>家谱导出</span>
           </button>
 
           <hr className="divider" style={{ margin: '8px 12px' }} />
@@ -281,11 +279,18 @@ export default function MainLayout() {
             </NavLink>
           )}
 
-          {/* 退出登录：保存当前档案并返回欢迎页（数据导出已移至软件设置内） */}
-          <button className="sidebar-nav-item nav-item-home" onClick={() => setLogoutOpen(true)}>
-            <span className="nav-icon">🚪</span>
-            <span>退出登录</span>
-          </button>
+          {/* 退出登录：只执行退出登录，按钮切换为「返回首页」，再次点击才返回欢迎页 */}
+          {loggedOut ? (
+            <button className="sidebar-nav-item nav-item-home" onClick={handleReturnHome}>
+              <span className="nav-icon">🏠</span>
+              <span>返回首页</span>
+            </button>
+          ) : (
+            <button className="sidebar-nav-item nav-item-home" disabled={loggingOut} onClick={handleLogout}>
+              <span className="nav-icon">🚪</span>
+              <span>{loggingOut ? '退出中…' : '退出登录'}</span>
+            </button>
+          )}
         </nav>
 
         {/* 侧边栏底部：网页版只保留「网页版使用说明」，反馈/仓库入口仅桌面版显示 */}
@@ -296,7 +301,7 @@ export default function MainLayout() {
               onClick={() => setShowWebNotice(true)}
               style={{ cursor: 'pointer' }}
               role="button"
-              title="网页版使用说明（在线编辑、保存到服务器、与桌面版互通）"
+              title="网页版使用说明（在线编辑、自动保存到服务器、与桌面版互通）"
             >
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" />
@@ -391,11 +396,10 @@ export default function MainLayout() {
       {/* 旧版档案升级提示（断过关系才会弹） */}
       <DataMigrationDialog />
 
-      {/* 数据导出弹窗 */}
+      {/* 家谱导出弹窗 */}
       <SaveAsDialog
         open={saveAsOpen}
         familyName={familyName}
-        initialCategory={exportCategory}
         onClose={() => setSaveAsOpen(false)}
         onExportYrj={saveProjectAs}
         onExportImage={handleExportImage}
@@ -462,30 +466,6 @@ export default function MainLayout() {
         </div>
       )}
 
-      {/* 退出登录确认弹窗 */}
-      {logoutOpen && (
-        <div className="custom-dialog-overlay" onClick={() => setLogoutOpen(false)}>
-          <div className="custom-dialog-box animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '380px' }}>
-            <div className="custom-dialog-header">
-              <span className="custom-dialog-icon">🚪</span>
-              <span className="custom-dialog-title">退出登录</span>
-            </div>
-            <div className="custom-dialog-message" style={{ textAlign: 'left', lineHeight: 1.6, fontSize: '13.5px' }}>
-              将自动保存未提交的修改并退出当前家谱，返回欢迎页
-              {project?.meta.passwordHash ? '；该家谱设置了保护密码，再次进入需重新解锁' : ''}。
-            </div>
-            <div className="custom-dialog-buttons">
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setLogoutOpen(false)}>
-                取消
-              </button>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleLogout}>
-                退出登录
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* 网页版数据保存说明弹窗 */}
       {showWebNotice && (
         <div className="custom-dialog-overlay" onClick={() => setShowWebNotice(false)}>
@@ -496,7 +476,7 @@ export default function MainLayout() {
             </div>
             <div className="custom-dialog-message" style={{ textAlign: 'left', lineHeight: '1.6', fontSize: '13.5px' }}>
               <p style={{ margin: '0 0 10px 0' }}>
-                1. <strong>在线编辑</strong>：网页版支持新建、编辑人员与上传照片，点击侧边栏「保存档案」会<strong>直接保存回服务器</strong>，刷新或其他设备打开即可看到。
+                1. <strong>在线编辑</strong>：网页版支持新建、编辑人员与上传照片，修改会<strong>自动保存回服务器</strong>，刷新或其他设备打开即可看到；也可以从侧边栏「家谱导出」导出族谱 PDF、家谱树图片、HTML 网页或档案备份。
               </p>
               <p style={{ margin: '0 0 10px 0' }}>
                 2. <strong>服务器档案</strong>：当前家谱的工程数据、照片等媒体、操作日志都保存在服务器数据目录中；在「软件设置 → 高级设置」可清理无用的照片等媒体、查看操作日志。
