@@ -3081,6 +3081,20 @@ export default function PersonEditPage() {
         </div>
       </div>
 
+      {/* 底部操作栏：表单较长时滚到底可直接保存，无需回到顶部 */}
+      <div className="person-edit-footer">
+        <button className="btn btn-secondary" onClick={() => navigate(-1)}>
+          取消
+        </button>
+        <button
+          className={`btn btn-primary${blockingRelationIssues.length > 0 ? ' btn-has-issues' : ''}`}
+          onClick={handleSave}
+          title={blockingRelationIssues.length > 0 ? '有家庭关系需要先修正，点击查看' : undefined}
+        >
+          保存
+        </button>
+      </div>
+
       {/* 头像裁剪弹窗 */}
       {cropModalImage && (
         <AvatarCropModal
