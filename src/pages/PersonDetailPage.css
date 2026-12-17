@@ -8,6 +8,35 @@
   animation: fadeIn var(--transition-normal) ease;
 }
 
+/* 返回家谱按钮 */
+.person-detail-back-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: var(--space-4);
+}
+
+.person-detail-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-card);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.person-detail-back-btn:hover {
+  background: var(--color-bg-hover);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
 /* ==================== 头部卡片（参考 profile-card 设计） ==================== */
 .person-detail-header {
   display: flex;
@@ -811,6 +840,15 @@
 @media (max-width: 768px) {
   .person-detail-page {
     padding: var(--space-4) var(--space-4) var(--space-5);
+  }
+
+  .person-detail-back-row {
+    margin-bottom: var(--space-3);
+  }
+
+  .person-detail-back-btn {
+    padding: 7px 12px;
+    font-size: 13px;
   }
 
   .person-detail-header {
