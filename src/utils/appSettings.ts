@@ -16,6 +16,8 @@ export interface AppPrefs {
   lastRunVersion?: string;
   /** 操作日志中显示的修改人署名 */
   operatorName?: string;
+  /** 未手动设置署名时自动随机生成并固定保存的本机署名 */
+  autoOperatorName?: string;
 }
 
 export interface SyncSettings {

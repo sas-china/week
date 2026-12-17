@@ -167,18 +167,40 @@ async function rewriteMediaPathsAsync(project: FamilyProject, resolve: (value: s
   }
 }
 
-const MIME_EXT: Record<string, string> = {
+/**
+ * MIME → 服务器上的文件扩展名。
+ * 必须是 nginx mime.types 认识、且浏览器能直接播放的常见扩展名：
+ * iOS 录制/拍摄的 video/quicktime 若按子类型写成 .quicktime，服务端只能返回
+ * application/octet-stream，手机浏览器就不会播放视频。
+ */
+export const MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
+  'image/pjpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
   'image/svg+xml': 'svg',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'image/bmp': 'bmp',
   'video/mp4': 'mp4',
+  'video/mpeg': 'mpg',
+  'video/quicktime': 'mov',
+  'video/x-m4v': 'm4v',
+  'video/x-msvideo': 'avi',
+  'video/x-matroska': 'mkv',
   'video/webm': 'webm',
+  'video/3gpp': '3gp',
   'audio/mpeg': 'mp3',
-  'audio/wav': 'wav',
   'audio/mp4': 'm4a',
+  'audio/x-m4a': 'm4a',
+  'audio/aac': 'aac',
+  'audio/basic': 'au',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/amr': 'amr',
   'audio/ogg': 'ogg',
+  'audio/quicktime': 'mov',
 };
 
 /** data URL → media 相对路径 + 字节 */
@@ -302,10 +324,12 @@ export async function unpackYrjBytes(bytes: Uint8Array<ArrayBuffer>, password?: 
       : ext === '.gif' ? 'image/gif'
       : ext === '.svg' ? 'image/svg+xml'
       : ext === '.mp4' ? 'video/mp4'
+      : ext === '.mov' || ext === '.m4v' || ext === '.quicktime' ? 'video/quicktime'
       : ext === '.webm' ? 'video/webm'
       : ext === '.mp3' ? 'audio/mpeg'
       : ext === '.wav' ? 'audio/wav'
       : ext === '.m4a' ? 'audio/mp4'
+      : ext === '.aac' ? 'audio/aac'
       : ext === '.ogg' ? 'audio/ogg'
       : 'image/jpeg';
     const url = URL.createObjectURL(new Blob([data as unknown as BlobPart], { type: mime }));

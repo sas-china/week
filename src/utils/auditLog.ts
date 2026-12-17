@@ -130,6 +130,41 @@ export function getClientIp(force = false): Promise<string> {
   return ipPromise;
 }
 
+/** 从 UA 判断操作设备（iPhone / iPad / Android 机型 / 电脑），识别不出返回空 */
+function getDeviceLabel(ua: string): string {
+  const touch = typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 1;
+  if (/iPhone|iPod/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  const android = ua.match(/Android\s+[\d.]+;\s*([^;)]+)\s*(?:Build\/[^)]*)?\)/i);
+  if (/Android/i.test(ua)) {
+    // Android 的 UA 通常带机型代号，能精确定位到具体设备
+    const model = android ? android[1].trim().replace(/\s+/g, ' ') : '';
+    const tablet = !/Mobile/i.test(ua);
+    if (model && !/wv/i.test(model)) return `${tablet ? 'Android 平板' : 'Android 手机'} ${model}`;
+    return tablet ? 'Android 平板' : 'Android 手机';
+  }
+  if (/Mac OS X|Macintosh/i.test(ua)) return touch ? 'iPad' : 'Mac 电脑';
+  if (/Windows/i.test(ua)) return touch ? 'Windows 触屏设备' : 'Windows 电脑';
+  if (/Linux/i.test(ua)) return 'Linux 设备';
+  return '';
+}
+
+/** 从 UA 判断浏览器（微信内置浏览器会单独标出，便于排查兼容问题） */
+function getBrowserLabel(ua: string): string {
+  if (/MicroMessenger/i.test(ua)) return '微信';
+  if (/EdgA?\//.test(ua)) return 'Edge';
+  if (/OPR\//.test(ua)) return 'Opera';
+  if (/SamsungBrowser/i.test(ua)) return '三星浏览器';
+  if (/MiuiBrowser|XiaoMi\/MiuiBrowser/i.test(ua)) return '小米浏览器';
+  if (/QQBrowser/i.test(ua)) return 'QQ 浏览器';
+  if (/UCBrowser/i.test(ua)) return 'UC 浏览器';
+  if (/Firefox\//.test(ua)) return 'Firefox';
+  if (/CriOS/i.test(ua)) return 'Chrome iOS';
+  if (/Chrome\//.test(ua)) return 'Chrome';
+  if (/Safari\//.test(ua)) return 'Safari';
+  return '';
+}
+
 function getSourceLabel(): string {
   const env = isTauri() ? '桌面版' : '网页版';
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -139,7 +174,15 @@ function getSourceLabel(): string {
   else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
   else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
   else if (/Linux/i.test(ua)) os = 'Linux';
-  return os ? `${env} · ${os}` : env;
+  // 设备优先于系统：日志里能直接看出是哪台机器/手机操作的
+  const who = getDeviceLabel(ua) || os;
+  const parts = [env];
+  if (who) parts.push(who);
+  if (!isTauri()) {
+    const browser = getBrowserLabel(ua);
+    if (browser) parts.push(browser);
+  }
+  return parts.join(' · ');
 }
 
 // ==================== 读写与队列 ====================
