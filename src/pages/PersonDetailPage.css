@@ -411,6 +411,17 @@
   color: var(--color-text-tertiary);
 }
 
+/* 点击音频名称打开编辑框 */
+.audio-item-info.editable {
+  cursor: pointer;
+}
+
+.audio-item-edit {
+  margin-left: 6px;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
 /* 视频列表 */
 .video-list {
   display: grid;
@@ -750,10 +761,37 @@
   color: var(--color-text-secondary);
 }
 
-/* 视频无法内嵌播放时的兜底提示：限制画面高度，下方才放得下提示与按钮 */
+/* 视频无法内嵌播放时的兜底提示：限制画面高度，下方才放得下提示 */
 .lightbox-media video {
   max-width: 100%;
   max-height: 68vh;
+}
+
+/* 音频信息编辑框 */
+.audio-meta-card {
+  position: relative;
+  width: 100%;
+  max-width: 420px;
+  padding: var(--space-6) var(--space-5) var(--space-5);
+  background-color: var(--color-bg-card);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xl);
+}
+
+.audio-meta-title {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--color-text-primary);
+  margin-bottom: var(--space-1);
+}
+
+.audio-meta-file {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  margin-bottom: var(--space-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lightbox-sidebar {
