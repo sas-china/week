@@ -61,14 +61,14 @@ docker run -d \
   --name week \
   --restart unless-stopped \
   -p 99:80 \
-  -v /hdd/share/week:/usr/share/nginx/html/data \
+  -v /hdd/share/week:/data \
   week:latest
 ```
 
 参数说明：
 
 - `-p 99:80`：宿主机 `99` 端口映射容器 `80` 端口，可自行更换（如 `-p 8080:80`）。
-- `-v /hdd/share/week:/usr/share/nginx/html/data`：宿主机数据目录挂载到容器内数据目录，**这是数据持久化的关键**，请指向独立的持久目录。
+- `-v /hdd/share/week:/data`：宿主机数据目录挂载到容器内数据目录，**这是数据持久化的关键**，请指向独立的持久目录。
 - `--restart unless-stopped`：开机/重启后自动拉起。
 
 > 容器内 nginx 以 root 运行（Dockerfile 中已处理），以便对挂载目录执行 WebDAV 写入。使用 NAS 挂载目录时，请确保该目录对容器可写。
@@ -77,7 +77,7 @@ docker run -d \
 
 - 浏览器打开 `http://<服务器IP>:99`。
 - 首页会列出数据目录中已有的家谱档案；也可以在此新建家谱。
-- 支持密码保护：解锁后 4 小时内刷新页面无需重新输入。
+- 支持密码保护：只读密码本机长期记住，编辑解锁在保活期内刷新无需重新输入。
 - 网页版的所有编辑（人员、照片、档案信息等）会自动保存回服务器数据目录，刷新不丢失。
 - 数据目录同时兼容桌面版的 WebDAV「多设备同步」。
 
@@ -97,7 +97,7 @@ docker run -d \
   --name week \
   --restart unless-stopped \
   -p 99:80 \
-  -v /hdd/share/week:/usr/share/nginx/html/data \
+  -v /hdd/share/week:/data \
   week:latest
 ```
 
@@ -115,7 +115,7 @@ services:
     ports:
       - "99:80"
     volumes:
-      - /hdd/share/week:/usr/share/nginx/html/data
+      - /hdd/share/week:/data
 ```
 
 之后使用以下命令启动或更新：
@@ -140,7 +140,7 @@ docker run -d \
   --name week \
   --restart unless-stopped \
   -p 99:80 \
-  -v /hdd/share/week:/usr/share/nginx/html/data \
+  -v /hdd/share/week:/data \
   ghcr.io/zhousai20/week:latest
 ```
 
