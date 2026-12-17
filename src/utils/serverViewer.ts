@@ -12,6 +12,7 @@
 
 import type { FamilyProject, Person } from '../types';
 import { yrjDecryptGcm } from './yrjCrypto';
+import { sha256 } from './index';
 
 const DATA_BASE = '/data/';
 const MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x49, 0x00]; // "YIRANJI\0"
@@ -337,6 +338,13 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
     if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
     const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
     if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
+    // 文件夹档案设置了保护密码时，打开即要求输入密码（与桌面版 project.yrp 的密码校验同源）
+    if (project.meta.hasPassword && project.meta.passwordHash) {
+      const inputHash = password ? await sha256(password) : '';
+      if (inputHash !== project.meta.passwordHash) {
+        throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
+      }
+    }
     // 媒体直接引用服务器 URL（不占内存），同时记录映射供保存时还原
     rewriteMediaPaths(project, (original) => {
       const rel = extractMediaRel(original);
