@@ -953,4 +953,44 @@
     padding: var(--space-3);
     gap: var(--space-3);
   }
+
+  /* 灯箱：窄屏改为上下堆叠，否则 320px 的备注栏会把视频/图片挤到只剩几十像素，手机上无法点播 */
+  .lightbox-overlay {
+    padding: var(--space-2);
+    align-items: flex-start;
+  }
+
+  .lightbox-container {
+    max-height: calc(100dvh - var(--space-4));
+  }
+
+  .lightbox-body {
+    flex-direction: column;
+    max-height: none;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .lightbox-media {
+    flex: none;
+    width: 100%;
+  }
+
+  .lightbox-media img {
+    max-height: 44vh;
+  }
+
+  .lightbox-media.video video {
+    width: 100%;
+    max-height: 44vh;
+    background-color: oklch(0% 0 0);
+  }
+
+  .lightbox-sidebar {
+    width: 100%;
+    flex: none;
+    border-left: none;
+    border-top: 1px solid var(--color-border-light);
+    overflow-y: visible;
+  }
 }
