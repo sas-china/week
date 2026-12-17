@@ -13,7 +13,14 @@ RUN sed -i -E 's/^user\s+nginx;/user root;/' /etc/nginx/nginx.conf
 RUN sed -i 's|^}|    video/quicktime                                  quicktime;\n    audio/aac                                        aac;\n    image/heic                                       heic;\n    image/heif                                       heif;\n}|' /etc/nginx/mime.types
 # 家谱数据挂载点：docker run -v /hdd/share/yiranji:/data:rw
 RUN mkdir -p /data
+# 媒体转码服务：手机拍的 HEVC 视频 / ALAC 音频 / HEIC 照片浏览器普遍放不了，
+# 容器内自带 ffmpeg + libheif + node：视频统一压成 H.264/AAC 的 MP4，音频转 M4A，照片转 JPEG（不改动宿主机）
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && apk add --no-cache ffmpeg nodejs libheif-tools libheif-jpeg libheif-libde265
+COPY scripts/media-api.mjs /usr/local/bin/media-api.mjs
+COPY scripts/docker-start.sh /usr/local/bin/docker-start.sh
+RUN chmod +x /usr/local/bin/docker-start.sh
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
 HEALTHCHECK --interval=60s --timeout=3s --start-period=5s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1
+CMD ["/usr/local/bin/docker-start.sh"]

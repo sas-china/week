@@ -731,6 +731,65 @@
   margin: 0 2px;
 }
 
+.lightbox-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.lightbox-fallback-link {
+  color: var(--color-accent);
+  text-decoration: underline;
+}
+
+.lightbox-convert-btn {
+  border: 1.5px solid var(--color-accent);
+  background-color: transparent;
+  color: var(--color-accent);
+  border-radius: var(--radius-md);
+  padding: 6px 14px;
+  font-size: var(--text-sm);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.lightbox-convert-btn:hover:not(:disabled) {
+  background-color: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+
+.lightbox-convert-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.lightbox-convert-msg {
+  margin-top: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
+/* 正常播放时也能主动把视频压成 MP4 */
+.lightbox-media video {
+  max-width: 100%;
+  max-height: 68vh;
+}
+
+.lightbox-video-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.lightbox-video-tools .lightbox-convert-msg {
+  margin-top: 0;
+}
+
 .lightbox-sidebar {
   width: 320px;
   flex-shrink: 0;

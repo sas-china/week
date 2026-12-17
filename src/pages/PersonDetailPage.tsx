@@ -17,6 +17,7 @@ import {
 import { convertLocalSrc, canDisplaySrc, isTauri, saveMediaFile, deleteMediaFile } from '../utils/tauri';
 import { uploadServerMedia, deleteServerMedia, MIME_EXT } from '../utils/serverViewer';
 import { probeVideoCodec } from '../utils/videoProbe';
+import { convertServerMedia } from '../utils/serverConvert';
 import {
   mediaAbsPath,
   mediaRelPath,
@@ -206,7 +207,15 @@ export default function PersonDetailPage() {
     const target = useFamilyStore.getState().serverTarget;
     if (target && target.kind === 'dir' && !webLocked) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      return uploadServerMedia(target, relPath, bytes);
+      let url = await uploadServerMedia(target, relPath, bytes);
+      // 上传后交给容器内的 ffmpeg 转成浏览器通用可播格式（HEVC→H.264、ALAC→AAC、HEIC→JPEG）
+      try {
+        const out = await convertServerMedia(target, url);
+        url = out.renderUrl;
+      } catch (err) {
+        console.warn('媒体转码失败，已保留原始文件:', err);
+      }
+      return url;
     }
     return fileToDataUrl(file);
   };
@@ -509,6 +518,21 @@ export default function PersonDetailPage() {
       v.id === videoId ? { ...v, caption, date: date || undefined } : v
     );
     updatePerson(id, { videoFiles: updatedVideos });
+  };
+
+  // 老视频（自动转码上线前上传的）在播放失败时就地补一次服务端转码
+  const handleConvertVideo = async (videoId: string): Promise<'skipped' | 'converted'> => {
+    const target = useFamilyStore.getState().serverTarget;
+    if (!target || target.kind !== 'dir' || webLocked || !id) return 'skipped';
+    const item = person.videoFiles.find((v) => v.id === videoId);
+    if (!item) return 'skipped';
+    const out = await convertServerMedia(target, convertLocalSrc(item.path));
+    if (out.changed) {
+      updatePerson(id, {
+        videoFiles: person.videoFiles.map((v) => (v.id === videoId ? { ...v, path: out.renderUrl } : v)),
+      });
+    }
+    return out.skipped ? 'skipped' : 'converted';
   };
 
   // 删除视频时一并删除封面缩略图物理文件
@@ -1002,6 +1026,7 @@ export default function PersonDetailPage() {
           onClose={() => setLightboxVideo(null)}
           onSave={handleSaveVideoMeta}
           readOnly={webLocked}
+          onConvert={webLocked ? undefined : handleConvertVideo}
         />
       )}
 
@@ -1134,14 +1159,37 @@ interface VideoLightboxProps {
   onClose: () => void;
   onSave: (videoId: string, caption: string, date: string) => void;
   readOnly?: boolean;
+  /** 手动触发服务端转码（老的 HEVC 视频没有自动转过时用），返回 skipped 表示本来就是兼容格式 */
+  onConvert?: (videoId: string) => Promise<'skipped' | 'converted'>;
 }
 
-function VideoLightbox({ video, onClose, onSave, readOnly = false }: VideoLightboxProps) {
+function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: VideoLightboxProps) {
   const [caption, setCaption] = useState(video.caption || '');
   const [date, setDate] = useState(video.date || '');
   const [dirty, setDirty] = useState(false);
   const [playFailed, setPlayFailed] = useState(false);
   const [codecHint, setCodecHint] = useState('');
+  const [converting, setConverting] = useState(false);
+  const [convertMsg, setConvertMsg] = useState('');
+
+  const handleConvert = async () => {
+    if (!onConvert) return;
+    setConverting(true);
+    setConvertMsg('');
+    try {
+      const res = await onConvert(video.id);
+      if (res === 'skipped') {
+        setConvertMsg('该视频已经是浏览器可直接播放的 MP4，无需处理。');
+      } else {
+        setConvertMsg('已转成 MP4，重新点开即可播放。');
+        setTimeout(onClose, 1400);
+      }
+    } catch (err) {
+      setConvertMsg(err instanceof Error ? err.message : '转码失败，请稍后重试');
+    } finally {
+      setConverting(false);
+    }
+  };
 
   // 播放失败时顺带探测编码：H.265/HEVC 视频在 Chrome/微信内核里必然放不出来，
   // 提前告诉用户原因，避免被当成上传失败或页面故障
@@ -1201,12 +1249,28 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false }: VideoLightb
               poster={video.thumbnail ? convertLocalSrc(video.thumbnail) : undefined}
               onError={handlePlayError}
             />
-            {/* 内嵌播放失败时给出原因与兜底入口（新窗口通常能交给系统播放器） */}
+            {/* 内嵌播放失败时给出原因、兜底入口和一键转码 */}
             {playFailed && (
               <div className="lightbox-play-fallback">
-                {codecHint || '当前浏览器未能播放该视频，可'}
-                <a href={convertLocalSrc(video.path)} target="_blank" rel="noreferrer">在新窗口打开</a>
-                试试。
+                <div>{codecHint || '当前浏览器未能播放该视频，可点下面的链接试试。'}</div>
+                <div className="lightbox-fallback-actions">
+                  <a className="lightbox-fallback-link" href={convertLocalSrc(video.path)} target="_blank" rel="noreferrer">在新窗口打开</a>
+                  {onConvert && !readOnly && (
+                    <button type="button" className="lightbox-convert-btn" onClick={handleConvert} disabled={converting}>
+                      {converting ? '正在转码…（大文件需要几分钟）' : '转码压缩成 MP4'}
+                    </button>
+                  )}
+                </div>
+                {convertMsg && <div className="lightbox-convert-msg">{convertMsg}</div>}
+              </div>
+            )}
+            {/* 能正常播放时也留一个入口：历史视频统一收成 MP4，体积更小、换设备也能直接播 */}
+            {!playFailed && onConvert && !readOnly && (
+              <div className="lightbox-video-tools">
+                <button type="button" className="lightbox-convert-btn" onClick={handleConvert} disabled={converting}>
+                  {converting ? '正在转码…（大文件需要几分钟）' : '转码压缩成 MP4'}
+                </button>
+                {convertMsg && <span className="lightbox-convert-msg">{convertMsg}</span>}
               </div>
             )}
           </div>
