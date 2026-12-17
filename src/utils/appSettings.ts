@@ -6,9 +6,9 @@ export type TreeLayoutMode = 'classic' | 'aligned';
 export interface AppPrefs {
   /** 新建档案默认保存到的父目录；为空表示每次新建都弹出选择框 */
   defaultSaveDir?: string;
-  /** 家谱树节点布局模式；未设置视为 classic（经典模式） */
+  /** 家谱树节点布局模式；未设置默认视为 aligned（同辈齐平） */
   treeLayoutMode?: TreeLayoutMode;
-  /** 是否锁定家谱树人员位置；开启后人员卡片不可拖动 */
+  /** 是否锁定家谱树人员位置；开启后人员卡片不可拖动（未设置默认锁定） */
   lockPersonPositions?: boolean;
   /** 已点击体验过示例家谱的软件版本号 */
   sampleDismissedVersion?: string;

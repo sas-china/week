@@ -41,9 +41,9 @@ export function getFolderName(path: string): string {
   return idx === -1 ? normalized : normalized.slice(idx + 1);
 }
 
-/** 读取家谱树节点布局方式（未设置返回 classic，即原版行为） */
+/** 读取家谱树节点布局方式（未设置默认返回 aligned，即同辈齐平） */
 export function getTreeLayoutMode(): TreeLayoutMode {
-  return getAppPrefs().treeLayoutMode === 'aligned' ? 'aligned' : 'classic';
+  return getAppPrefs().treeLayoutMode === 'classic' ? 'classic' : 'aligned';
 }
 
 /** 设置家谱树节点布局方式，并广播变更事件（TreePage 监听后重建图） */
@@ -58,9 +58,9 @@ export function setTreeLayoutMode(mode: TreeLayoutMode) {
   }
 }
 
-/** 读取是否锁定家谱树人员位置（未设置默认不锁定） */
+/** 读取是否锁定家谱树人员位置（未设置默认锁定） */
 export function getLockPersonPositions(): boolean {
-  return getAppPrefs().lockPersonPositions === true;
+  return getAppPrefs().lockPersonPositions !== false;
 }
 
 /** 设置是否锁定家谱树人员位置，并广播变更事件（TreePage 监听后切换拖拽开关） */
