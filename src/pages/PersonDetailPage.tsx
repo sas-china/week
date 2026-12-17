@@ -494,11 +494,6 @@ export default function PersonDetailPage() {
       p.id === photoId ? { ...p, caption, date: date || undefined } : p
     );
     updatePerson(id, { photos: updatedPhotos });
-    // 同步刷新当前灯箱
-    if (lightboxPhoto?.id === photoId) {
-      const updated = updatedPhotos.find((p) => p.id === photoId);
-      if (updated) setLightboxPhoto(updated);
-    }
   };
 
   // 灯箱：保存视频备注/日期
@@ -508,10 +503,6 @@ export default function PersonDetailPage() {
       v.id === videoId ? { ...v, caption, date: date || undefined } : v
     );
     updatePerson(id, { videoFiles: updatedVideos });
-    if (lightboxVideo?.id === videoId) {
-      const updated = updatedVideos.find((v) => v.id === videoId);
-      if (updated) setLightboxVideo(updated);
-    }
   };
 
   // 删除视频时一并删除封面缩略图物理文件
@@ -1066,7 +1057,8 @@ function PhotoLightbox({ photo, birthDateSolar, onClose, onSave, readOnly = fals
 
   const handleSave = () => {
     onSave(photo.id, caption, date);
-    setDirty(false);
+    // 保存后直接关闭灯箱，回到资料页查看更新后的备注
+    onClose();
   };
 
   const ageText = birthDateSolar && date ? calculatePhotoAge(birthDateSolar, date) : '';
@@ -1166,7 +1158,8 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false }: VideoLightb
 
   const handleSave = () => {
     onSave(video.id, caption, date);
-    setDirty(false);
+    // 保存后直接关闭灯箱，回到资料页查看更新后的备注
+    onClose();
   };
 
   return (
@@ -1181,6 +1174,7 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false }: VideoLightb
               src={convertLocalSrc(video.path)}
               controls
               autoPlay
+              playsInline
               preload="metadata"
               poster={video.thumbnail ? convertLocalSrc(video.thumbnail) : undefined}
             />
