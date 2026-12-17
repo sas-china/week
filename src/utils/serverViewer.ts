@@ -266,6 +266,16 @@ export async function uploadServerMedia(
   return url;
 }
 
+/**
+ * 网页版：登记服务器上已存在的媒体文件（转码换了文件名后指向新路径），返回渲染 URL。
+ * 不搬运字节，只建立 URL → 工程内 /media/ 引用的映射，保存时才能正确回填。
+ */
+export function bindServerMedia(target: ServerTarget, relPath: string): string {
+  const url = serverMediaUrl(target.name, relPath);
+  mediaRefs.set(url, { relPath, originalPath: `/media/${relPath}` });
+  return url;
+}
+
 /** 网页版：删除服务器上的媒体文件（尽力而为，失败仅记录日志） */
 export async function deleteServerMedia(renderUrl: string): Promise<void> {
   if (!renderUrl.startsWith(DATA_BASE)) return;
