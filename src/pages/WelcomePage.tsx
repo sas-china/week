@@ -12,10 +12,10 @@ import {
   installSampleWorkspace,
 } from '../utils/tauri';
 import { recordAuditLog } from '../utils/auditLog';
-import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjProjectAsServerDir, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjProjectAsServerDir, fetchServerHistoryInfo, loadServerHistoryVersion, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode, type ServerHistorySlot } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
-import { grantWebUnlock, grantWebViewUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
+import { sha256, grantWebUnlock, grantWebViewUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { beginProjectLoad, endProjectLoad } from '../store/projectLoadingStore';
 import type { FamilyProject } from '../types';
 import './WelcomePage.css';
@@ -85,6 +85,18 @@ export default function WelcomePage() {
   const [pendingServerEntry, setPendingServerEntry] = useState<ServerProjectEntry | null>(null);
   const [serverUnlockPassword, setServerUnlockPassword] = useState('');
   const [serverUnlockError, setServerUnlockError] = useState('');
+
+  // 网页查看器：历史版本弹窗（最近一次修改 / 前一天 / 前一周 / 前一个月 / 前一年）
+  const [historyEntry, setHistoryEntry] = useState<ServerProjectEntry | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const [historySlots, setHistorySlots] = useState<ServerHistorySlot[]>([]);
+  const [historyEditHash, setHistoryEditHash] = useState<string | undefined>(undefined);
+  const [historyFamilyName, setHistoryFamilyName] = useState<string>('');
+  const [historySelected, setHistorySelected] = useState<ServerHistorySlot | null>(null);
+  const [historyPwd, setHistoryPwd] = useState('');
+  const [historyPwdErr, setHistoryPwdErr] = useState('');
+  const [historyBusy, setHistoryBusy] = useState(false);
 
   // 首页导入 GEDCOM（.ged）
   const gedInputRef = useRef<HTMLInputElement>(null);
@@ -244,6 +256,99 @@ export default function WelcomePage() {
       }
     } finally {
       setViewerLoadingName('');
+    }
+  };
+
+  // 网页查看器：历史版本弹窗
+  const resetHistoryModal = () => {
+    setHistoryEntry(null);
+    setHistorySlots([]);
+    setHistoryError('');
+    setHistoryEditHash(undefined);
+    setHistoryFamilyName('');
+    setHistorySelected(null);
+    setHistoryPwd('');
+    setHistoryPwdErr('');
+  };
+
+  const openHistoryModal = async (entry: ServerProjectEntry) => {
+    setHistoryEntry(entry);
+    setHistorySlots([]);
+    setHistoryError('');
+    setHistorySelected(null);
+    setHistoryPwd('');
+    setHistoryPwdErr('');
+    setHistoryEditHash(undefined);
+    setHistoryFamilyName('');
+    setHistoryLoading(true);
+    try {
+      const info = await fetchServerHistoryInfo(entry);
+      setHistorySlots(info.slots);
+      setHistoryEditHash(info.editPasswordHash);
+      setHistoryFamilyName(info.familyName || '');
+    } catch (e: any) {
+      setHistoryError(e?.message || String(e));
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  // 点击某个历史版本槽位的「预览」：档案有编辑密码时先展开密码输入框
+  const handleHistorySlotClick = (slot: ServerHistorySlot) => {
+    if (!historyEntry || !slot.version || historyBusy) return;
+    if (historyEditHash) {
+      setHistorySelected(slot);
+      setHistoryPwd('');
+      setHistoryPwdErr('');
+      return;
+    }
+    void enterHistoryPreview(slot);
+  };
+
+  // 校验编辑密码后加载历史版本，以只读方式打开家谱树进行预览
+  const enterHistoryPreview = async (slot: ServerHistorySlot, pwd?: string) => {
+    if (!historyEntry || !slot.version || historyBusy) return;
+    setHistoryBusy(true);
+    setHistoryPwdErr('');
+    try {
+      if (historyEditHash) {
+        const input = (pwd || '').trim();
+        if (!input) {
+          setHistoryPwdErr('请输入编辑密码');
+          return;
+        }
+        const hash = await sha256(input);
+        if (hash !== historyEditHash) {
+          setHistoryPwdErr('密码错误，请输入该家谱的编辑密码');
+          setHistoryPwd('');
+          return;
+        }
+      }
+      const dirName = historyEntry.fileName;
+      const project = await loadServerHistoryVersion(dirName, slot.version.url);
+      // 已通过编辑密码校验：记录解锁状态（与直接打开档案一致）
+      if (historyEditHash) {
+        grantWebUnlock(webUnlockScope(historyFamilyName || project.meta.familyName, dirName));
+      }
+      useFamilyStore.getState().startHistoryPreview(project, {
+        dirName,
+        familyName: project.meta.familyName,
+        slotLabel: slot.label,
+        ts: slot.version.ts,
+        versionUrl: slot.version.url,
+      });
+      const versionTime = new Date(slot.version.ts).toLocaleString();
+      resetHistoryModal();
+      void recordAuditLog(
+        '预览历史版本',
+        `只读预览家谱「${project.meta.familyName}」的历史版本「${slot.label}」（${versionTime}）`,
+        { serverTarget: { kind: 'dir', name: dirName }, familyName: project.meta.familyName }
+      );
+      navigate('/tree');
+    } catch (e: any) {
+      setHistoryPwdErr(`加载历史版本失败：${e?.message || e}`);
+    } finally {
+      setHistoryBusy(false);
     }
   };
 
@@ -805,26 +910,38 @@ export default function WelcomePage() {
                 ) : (
                   <div className="viewer-list">
                     {serverProjects.map((entry) => (
-                      <button
-                        key={entry.fileName}
-                        type="button"
-                        className="viewer-item"
-                        disabled={Boolean(viewerLoadingName)}
-                        onClick={() => openServerEntry(entry)}
-                      >
-                        <span className="viewer-item-icon">📜</span>
-                        <span className="viewer-item-info">
-                          <span className="viewer-item-name">{entry.title}</span>
-                          <span className="viewer-item-meta">
-                            {viewerLoadingName === entry.title
-                              ? '正在加载…'
-                              : entry.mtime
-                                ? new Date(entry.mtime).toLocaleString()
-                                : ''}
-                            {entry.size > 0 ? ` · ${(entry.size / 1024 / 1024).toFixed(1)} MB` : ''}
+                      <div key={entry.fileName} className="viewer-item-row">
+                        <button
+                          type="button"
+                          className="viewer-item"
+                          disabled={Boolean(viewerLoadingName)}
+                          onClick={() => openServerEntry(entry)}
+                        >
+                          <span className="viewer-item-icon">📜</span>
+                          <span className="viewer-item-info">
+                            <span className="viewer-item-name">{entry.title}</span>
+                            <span className="viewer-item-meta">
+                              {viewerLoadingName === entry.title
+                                ? '正在加载…'
+                                : entry.mtime
+                                  ? new Date(entry.mtime).toLocaleString()
+                                  : ''}
+                              {entry.size > 0 ? ` · ${(entry.size / 1024 / 1024).toFixed(1)} MB` : ''}
+                            </span>
                           </span>
-                        </span>
-                      </button>
+                        </button>
+                        {entry.kind === 'dir' && (
+                          <button
+                            type="button"
+                            className="viewer-item-history"
+                            disabled={Boolean(viewerLoadingName)}
+                            title="查看历史版本（输入编辑密码后只读预览，可恢复到所选版本）"
+                            onClick={() => openHistoryModal(entry)}
+                          >
+                            🕘 历史
+                          </button>
+                        )}
+                      </div>
                     ))}
                   </div>
                 )}
@@ -844,8 +961,8 @@ export default function WelcomePage() {
           )}
         </div>
 
-        {/* 最近项目 */}
-        {recentProjects.length > 0 && (
+        {/* 最近项目（仅桌面版本地工作区使用；网页版以服务器档案列表 + 历史版本代替） */}
+        {isTauri() && recentProjects.length > 0 && (
           <div className={`welcome-recent ${recentColumnsClass}`}>
             <div className="welcome-recent-title">最近打开</div>
             <div className="welcome-recent-list">
@@ -1127,6 +1244,111 @@ export default function WelcomePage() {
                 onClick={() => openServerEntry(pendingServerEntry, serverUnlockPassword.trim())}
               >
                 确定解锁
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 首页历史版本：5 个时间槽位 + 编辑密码校验后只读预览 */}
+      {historyEntry && (
+        <div className="modal-overlay" onClick={() => { if (!historyBusy) resetHistoryModal(); }}>
+          <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '460px' }}>
+            <div className="modal-header">
+              <h3>历史版本 · {historyEntry.title}</h3>
+            </div>
+            <div className="modal-body">
+              {historyLoading ? (
+                <div className="viewer-hint">正在读取历史版本…</div>
+              ) : historyError ? (
+                <div className="viewer-hint viewer-hint-error">读取历史版本失败：{historyError}</div>
+              ) : (
+                <>
+                  <div style={{ fontSize: 12.5, color: 'var(--color-text-tertiary)', lineHeight: 1.6, marginBottom: 10 }}>
+                    每次保存修改前会自动留存历史版本。选择版本并输入编辑密码后，将以只读方式预览，确认后再决定是否恢复。
+                  </div>
+                  <div className="history-slot-list">
+                    {historySlots.map((slot) => (
+                      <div key={slot.key} className="history-slot-row">
+                        <div className="history-slot-info">
+                          <span className="history-slot-label">{slot.label}</span>
+                          <span className="history-slot-time">
+                            {slot.version ? new Date(slot.version.ts).toLocaleString() : '暂无该时间段的版本'}
+                          </span>
+                        </div>
+                        {slot.version && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            disabled={historyBusy}
+                            onClick={() => handleHistorySlotClick(slot)}
+                          >
+                            预览
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {historySelected && historySelected.version && (
+                    <div className="history-pwd-box">
+                      <label className="form-label">
+                        预览「{historySelected.label}」（{new Date(historySelected.version.ts).toLocaleString()}）需要输入该家谱的编辑密码：
+                      </label>
+                      <input
+                        type="password"
+                        className="form-input"
+                        placeholder="编辑密码"
+                        autoFocus
+                        value={historyPwd}
+                        onChange={(e) => {
+                          setHistoryPwd(e.target.value);
+                          setHistoryPwdErr('');
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && historyPwd.trim()) {
+                            void enterHistoryPreview(historySelected, historyPwd.trim());
+                          }
+                        }}
+                      />
+                      {historyPwdErr && (
+                        <div className="form-hint" style={{ color: 'red', marginTop: '6px' }}>
+                          {historyPwdErr}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '10px' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          disabled={historyBusy}
+                          onClick={() => {
+                            setHistorySelected(null);
+                            setHistoryPwd('');
+                            setHistoryPwdErr('');
+                          }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={!historyPwd.trim() || historyBusy}
+                          onClick={() => void enterHistoryPreview(historySelected, historyPwd.trim())}
+                        >
+                          {historyBusy ? '验证中…' : '确定并只读预览'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {!historySelected && historyPwdErr && (
+                    <div className="form-hint" style={{ color: 'red', marginTop: '8px' }}>
+                      {historyPwdErr}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-secondary" disabled={historyBusy} onClick={resetHistoryModal}>
+                关闭
               </button>
             </div>
           </div>

@@ -20,6 +20,43 @@ const HEADER_SIZE = 57;
 const YRP_MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x50, 0x00]; // "YIRANJP\0"
 const YRP_HEADER_SIZE = 16;
 
+/** 文件夹档案内的历史版本快照目录与文件名（v-<旧版本修改时间戳毫秒>.yrp） */
+const HISTORY_DIR = 'history/';
+const HISTORY_NAME_RE = /^v-(\d+)\.yrp$/;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 首页历史版本 5 个时间槽位（minAgeMs：快照至少经过这么久才算该槽位） */
+const HISTORY_SLOTS: Array<{ key: HistorySlotKey; label: string; minAgeMs: number }> = [
+  { key: 'latest', label: '最近一次修改', minAgeMs: 0 },
+  { key: 'day', label: '前一天修改', minAgeMs: DAY_MS },
+  { key: 'week', label: '前一周修改', minAgeMs: 7 * DAY_MS },
+  { key: 'month', label: '前一个月修改', minAgeMs: 30 * DAY_MS },
+  { key: 'year', label: '前一年修改', minAgeMs: 365 * DAY_MS },
+];
+
+export type HistorySlotKey = 'latest' | 'day' | 'week' | 'month' | 'year';
+
+export interface ServerHistoryVersion {
+  /** 该版本修改时间（旧 project.yrp 的 Last-Modified，毫秒） */
+  ts: number;
+  url: string;
+  size: number;
+}
+
+export interface ServerHistorySlot {
+  key: HistorySlotKey;
+  label: string;
+  version: ServerHistoryVersion | null;
+}
+
+export interface ServerHistoryInfo {
+  /** 当前档案的编辑密码哈希（未设置编辑密码时为空） */
+  editPasswordHash?: string;
+  /** 当前档案的家谱名（用于解锁 scope 计算） */
+  familyName?: string;
+  slots: ServerHistorySlot[];
+}
+
 export type ServerTargetKind = 'file' | 'dir';
 
 /** 打开服务器家谱后获得的权限：view=只读浏览，edit=可编辑 */
@@ -453,6 +490,49 @@ async function packProjectForSave(
   return { packed, media, freshMedia };
 }
 
+/** 保存前把服务器上当前的 project.yrp 留存为历史版本，并按时间桶清理多余快照 */
+async function snapshotHistoryBeforeSave(dirUrl: string, newYrpBytes: Uint8Array): Promise<void> {
+  try {
+    const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
+    if (!res.ok) return;
+    const oldBytes = new Uint8Array(await res.arrayBuffer());
+    if (bytesEqual(oldBytes, newYrpBytes)) return;
+    let ts = Date.parse(res.headers.get('Last-Modified') || '');
+    if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
+    if (ts > Date.now()) ts = Date.now();
+    await putBytes(dirUrl + HISTORY_DIR + `v-${ts}.yrp`, oldBytes);
+    await pruneHistoryVersions(dirUrl);
+  } catch (err) {
+    // 历史版本只是兜底，失败不影响正常保存
+    console.warn('保存历史版本失败（不影响正常保存）:', err);
+  }
+}
+
+/** 写入 sync.json：更新时间与桌面版同步机制对齐 */
+async function updateServerSyncMeta(
+  dirUrl: string,
+  familyName: string,
+  project: FamilyProject,
+  projectSize: number
+): Promise<void> {
+  try {
+    const metaRes = await fetch(dirUrl + 'sync.json', { cache: 'no-store' });
+    const prev = metaRes.ok ? await metaRes.json() : {};
+    const meta = {
+      revision: (Number(prev?.revision) || 0) + 1,
+      updatedAt: new Date().toISOString(),
+      projectUpdatedAt: project.meta.updatedAt || new Date().toISOString(),
+      device: '网页版',
+      mediaCount: countMediaRefs(project),
+      familyName,
+      projectSize,
+    };
+    await putBytes(dirUrl + 'sync.json', new TextEncoder().encode(JSON.stringify(meta, null, 2)));
+  } catch {
+    // 元信息写入失败不阻塞保存（下次桌面版推送会补上）
+  }
+}
+
 /** 把当前工程保存回服务器（file 格式整包 PUT；dir 格式写 project.yrp + 新媒体 + sync.json） */
 export async function saveServerProject(
   target: ServerTarget,
@@ -487,27 +567,12 @@ export async function saveServerProject(
     throw err;
   }
 
-  // 工程数据
+  // 工程数据：覆盖前先把旧版本存入历史版本
   const yrpBytes = encodeYrp(packed);
+  await snapshotHistoryBeforeSave(dirUrl, yrpBytes);
   await putBytes(dirUrl + 'project.yrp', yrpBytes);
 
-  // 同步元信息：更新时间与桌面版同步机制对齐，让它能检测到网页端的修改
-  try {
-    const metaRes = await fetch(dirUrl + 'sync.json', { cache: 'no-store' });
-    const prev = metaRes.ok ? await metaRes.json() : {};
-    const meta = {
-      revision: (Number(prev?.revision) || 0) + 1,
-      updatedAt: new Date().toISOString(),
-      projectUpdatedAt: packed.meta.updatedAt || new Date().toISOString(),
-      device: '网页版',
-      mediaCount: countMediaRefs(packed),
-      familyName: packed.meta.familyName || target.name,
-      projectSize: yrpBytes.length,
-    };
-    await putBytes(dirUrl + 'sync.json', new TextEncoder().encode(JSON.stringify(meta, null, 2)));
-  } catch {
-    // 元信息写入失败不阻塞保存（下次桌面版推送会补上）
-  }
+  await updateServerSyncMeta(dirUrl, packed.meta.familyName || target.name, packed, yrpBytes.length);
 
   return { savedMedia };
 }
@@ -608,4 +673,173 @@ export async function saveYrjProjectAsServerDir(fileName: string, project: Famil
 
   await saveServerProject(target, project);
   return target;
+}
+
+// ==================== 文件夹档案的历史版本 ====================
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function serverDirUrl(dirName: string): string {
+  return DATA_BASE + encodeURIComponent(dirName) + '/';
+}
+
+/** 把工程中的媒体路径改写为服务器文件夹档案 URL，并登记保存时的还原映射 */
+function rewriteMediaPathsToServer(project: FamilyProject, dirUrl: string): void {
+  rewriteMediaPaths(project, (original) => {
+    const rel = extractMediaRel(original);
+    if (!rel) return original;
+    const src = dirUrl + 'media/' + encodeRelPath(rel);
+    mediaRefs.set(src, { relPath: rel, originalPath: original });
+    return src;
+  });
+}
+
+async function listHistoryVersions(dirUrl: string): Promise<ServerHistoryVersion[]> {
+  try {
+    const res = await fetch(dirUrl + HISTORY_DIR, { cache: 'no-store' });
+    if (!res.ok) return [];
+    const list = (await res.json()) as Array<{ name?: string; type?: string; size?: number }>;
+    return list
+      .filter((item) => item.type === 'file' && !!item.name && HISTORY_NAME_RE.test(item.name))
+      .map((item) => {
+        const name = item.name as string;
+        const ts = Number(HISTORY_NAME_RE.exec(name)?.[1] || 0);
+        return { ts, url: dirUrl + HISTORY_DIR + encodeURIComponent(name), size: item.size || 0 };
+      })
+      .filter((v) => v.ts > 0)
+      .sort((a, b) => b.ts - a.ts);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 历史版本保留策略（versions 按 ts 倒序）：
+ *  - 最新一份始终保留（对应「最近一次修改」）
+ *  - 1 天内的其余快照丢弃
+ *  - 1~35 天：每个自然日保留最新一份（覆盖「前一天」「前一周」「前一个月」）
+ *  - 35~400 天：每个自然月保留最新一份（→「前一年」）
+ *  - 400 天以上：每个自然年保留最新一份，最多 5 年
+ */
+function selectHistoryKeep(versions: ServerHistoryVersion[], now: number): Set<ServerHistoryVersion> {
+  const sorted = [...versions].sort((a, b) => b.ts - a.ts);
+  const keep = new Set<ServerHistoryVersion>();
+  const dayKeys = new Set<string>();
+  const monthKeys = new Set<string>();
+  const yearKeys = new Set<string>();
+  sorted.forEach((v, idx) => {
+    if (idx === 0) {
+      keep.add(v);
+      return;
+    }
+    const age = now - v.ts;
+    if (age < DAY_MS) return;
+    const d = new Date(v.ts);
+    if (age < 35 * DAY_MS) {
+      const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+      if (!dayKeys.has(key)) {
+        dayKeys.add(key);
+        keep.add(v);
+      }
+    } else if (age < 400 * DAY_MS) {
+      const key = `${d.getFullYear()}-${d.getMonth()}`;
+      if (!monthKeys.has(key)) {
+        monthKeys.add(key);
+        keep.add(v);
+      }
+    } else if (yearKeys.size < 5) {
+      const key = `${d.getFullYear()}`;
+      if (!yearKeys.has(key)) {
+        yearKeys.add(key);
+        keep.add(v);
+      }
+    }
+  });
+  return keep;
+}
+
+async function pruneHistoryVersions(dirUrl: string): Promise<void> {
+  const versions = await listHistoryVersions(dirUrl);
+  const keep = selectHistoryKeep(versions, Date.now());
+  for (const v of versions) {
+    if (keep.has(v)) continue;
+    try {
+      await fetch(v.url, { method: 'DELETE' });
+    } catch {
+      // 单个删除失败忽略，下次保存时再清理
+    }
+  }
+}
+
+function pickHistorySlots(versions: ServerHistoryVersion[], now: number): ServerHistorySlot[] {
+  const sorted = [...versions].sort((a, b) => b.ts - a.ts);
+  const used = new Set<ServerHistoryVersion>();
+  return HISTORY_SLOTS.map((slot) => {
+    const version = sorted.find((v) => !used.has(v) && now - v.ts >= slot.minAgeMs) || null;
+    if (version) used.add(version);
+    return { key: slot.key, label: slot.label, version };
+  });
+}
+
+/** 首页历史版本弹窗数据：当前档案的编辑密码哈希 + 5 个时间槽位 */
+export async function fetchServerHistoryInfo(entry: ServerProjectEntry): Promise<ServerHistoryInfo> {
+  const dirUrl = entry.url;
+  const [versions, curRes] = await Promise.all([
+    listHistoryVersions(dirUrl),
+    fetch(dirUrl + 'project.yrp', { cache: 'no-store' }),
+  ]);
+  if (!curRes.ok) throw new Error(`读取家谱信息失败（HTTP ${curRes.status}）`);
+  const bytes = new Uint8Array(await curRes.arrayBuffer());
+  if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
+  const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
+  const editPasswordHash =
+    project.meta?.hasPassword && project.meta?.passwordHash ? project.meta.passwordHash : undefined;
+  return {
+    editPasswordHash,
+    familyName: project.meta?.familyName,
+    slots: pickHistorySlots(versions, Date.now()),
+  };
+}
+
+/** 读取某个历史版本用于只读预览（媒体改写到服务器 URL） */
+export async function loadServerHistoryVersion(dirName: string, versionUrl: string): Promise<FamilyProject> {
+  const res = await fetch(versionUrl, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`读取历史版本失败（HTTP ${res.status}）`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!isYrpMagic(bytes)) throw new Error('历史版本文件头无效');
+  const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
+  if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
+  rewriteMediaPathsToServer(project, serverDirUrl(dirName));
+  return project;
+}
+
+/**
+ * 恢复到历史版本：先把当前版本存入历史（保证恢复本身也可回退），
+ * 再把选中版本写回 project.yrp 并更新 sync.json。返回恢复后的工程（媒体为服务器 URL）。
+ */
+export async function restoreServerHistoryVersion(dirName: string, versionUrl: string): Promise<FamilyProject> {
+  const res = await fetch(versionUrl, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`读取历史版本失败（HTTP ${res.status}）`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!isYrpMagic(bytes)) throw new Error('历史版本文件头无效');
+  const parsed = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
+  if (!parsed.meta || !parsed.persons) throw new Error('不是有效的谱脉家谱档案');
+
+  const restored: FamilyProject = {
+    ...parsed,
+    meta: { ...parsed.meta, updatedAt: new Date().toISOString() },
+  };
+  const yrpBytes = encodeYrp(restored);
+  const dirUrl = serverDirUrl(dirName);
+  await snapshotHistoryBeforeSave(dirUrl, yrpBytes);
+  await putBytes(dirUrl + 'project.yrp', yrpBytes);
+  await updateServerSyncMeta(dirUrl, restored.meta.familyName || dirName, restored, yrpBytes.length);
+  rewriteMediaPathsToServer(restored, dirUrl);
+  return restored;
 }
