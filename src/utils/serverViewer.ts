@@ -523,62 +523,89 @@ function sanitizeDirName(raw: string): string {
   return name === '.' || name === '..' ? '谱脉家谱' : name;
 }
 
+/** 读取服务器数据目录已有名称（失败时返回空列表，不阻塞创建） */
+async function listServerDataNames(): Promise<string[]> {
+  try {
+    const res = await fetch(DATA_BASE, { cache: 'no-store' });
+    if (res.ok) {
+      const list = (await res.json()) as Array<{ name?: string }>;
+      return list.map((item) => String(item?.name || '')).filter(Boolean);
+    }
+  } catch {
+    // 列目录失败时不阻塞创建，直接尝试使用基础名称
+  }
+  return [];
+}
+
+/** 选一个未占用的目录名：重名时自动追加序号（-2、-3…） */
+async function pickServerDirName(base: string): Promise<string> {
+  const existingNames = await listServerDataNames();
+  const existingLower = new Set(existingNames.map((n) => n.toLowerCase()));
+  const isTaken = (name: string) => existingLower.has(name.toLowerCase()) || existingNames.includes(name);
+  let name = base;
+  for (let i = 2; isTaken(name) && i < 1000; i++) {
+    name = `${base}-${i}`;
+  }
+  return name;
+}
+
 /**
  * 网页版新建家谱：在服务器数据目录创建新的文件夹档案
  * （<家谱名>/project.yrp + sync.json），目录重名时自动追加序号（-2、-3…）。
  */
 export async function createServerProjectDir(project: FamilyProject, password?: string): Promise<ServerTarget> {
   const fallbackName = project.meta?.surname ? `${project.meta.surname}氏家谱` : '谱脉家谱';
-  const base = sanitizeDirName(project.meta?.familyName || fallbackName);
-
-  let existingNames: string[] = [];
-  let existingLower = new Set<string>();
-  try {
-    const res = await fetch(DATA_BASE, { cache: 'no-store' });
-    if (res.ok) {
-      const list = (await res.json()) as Array<{ name?: string }>;
-      existingNames = list.map((item) => String(item?.name || '')).filter(Boolean);
-      existingLower = new Set(existingNames.map((n) => n.toLowerCase()));
-    }
-  } catch {
-    // 列目录失败时不阻塞创建，直接尝试使用基础目录名
-  }
-
-  const isTaken = (name: string) => existingLower.has(name.toLowerCase()) || existingNames.includes(name);
-  let name = base;
-  for (let i = 2; isTaken(name) && i < 1000; i++) {
-    name = `${base}-${i}`;
-  }
-
+  const name = await pickServerDirName(sanitizeDirName(project.meta?.familyName || fallbackName));
   const target: ServerTarget = { kind: 'dir', name };
   await saveServerProject(target, project, password);
   return target;
 }
 
 /**
- * 网页版导入本地 .yrj 档案：把原始档案字节上传到服务器数据目录
- * （文件名与服务器已有档案重名时自动追加序号，如 周氏-2.yrj），返回保存目标。
+ * 网页版导入本地 .yrj 档案：解包展开为服务器文件夹档案
+ * （<目录>/project.yrp + media/** + sync.json），而不是把 .yrj 原样存成单文件。
+ * 目录以导入文件名命名（重名时自动追加序号，如 周氏-2）。
  */
-export async function saveYrjFileToServer(fileName: string, bytes: Uint8Array): Promise<ServerTarget> {
-  const base = sanitizeDirName(fileName.replace(/\.yrj$/i, ''));
+export async function saveYrjProjectAsServerDir(fileName: string, project: FamilyProject): Promise<ServerTarget> {
+  const base = sanitizeDirName(fileName.replace(/\.yrj$/i, '').trim() || project.meta?.familyName || '');
+  const name = await pickServerDirName(base);
+  const target: ServerTarget = { kind: 'dir', name };
+  const dirUrl = DATA_BASE + encodeURIComponent(name) + '/';
 
-  let existingNames: string[] = [];
-  try {
-    const res = await fetch(DATA_BASE, { cache: 'no-store' });
-    if (res.ok) {
-      const list = (await res.json()) as Array<{ name?: string }>;
-      existingNames = list.map((item) => String(item?.name || '')).filter(Boolean);
+  // 解包出的媒体（blob: / data:）上传到 <目录>/media/**，并把工程里的路径改写为服务器 URL
+  const uploadedBlobs = new Map<string, string>();
+  const uploadedDataUrls = new Map<string, string>();
+  await rewriteMediaPathsAsync(project, async (value) => {
+    if (value.startsWith('blob:')) {
+      const cached = uploadedBlobs.get(value);
+      if (cached) return cached;
+      const ref = mediaRefs.get(value);
+      if (!ref) return value;
+      const bytes = new Uint8Array(await (await fetch(value)).arrayBuffer());
+      const url = dirUrl + 'media/' + encodeRelPath(ref.relPath);
+      await putBytes(url, bytes);
+      uploadedBlobs.set(value, url);
+      mediaRefs.set(url, { relPath: ref.relPath, originalPath: ref.originalPath });
+      return url;
     }
-  } catch {
-    // 列目录失败时不阻塞上传，直接尝试使用基础文件名
+    if (value.startsWith('data:')) {
+      const cached = uploadedDataUrls.get(value);
+      if (cached) return cached;
+      const { relPath, bytes } = dataUrlToMediaFile(value);
+      const url = dirUrl + 'media/' + encodeRelPath(relPath);
+      await putBytes(url, bytes);
+      uploadedDataUrls.set(value, url);
+      mediaRefs.set(url, { relPath, originalPath: `/media/${relPath}` });
+      return url;
+    }
+    return value;
+  });
+  // 全部改写完成后释放解包时创建的 blob URL
+  for (const blobUrl of uploadedBlobs.keys()) {
+    mediaRefs.delete(blobUrl);
+    URL.revokeObjectURL(blobUrl);
   }
 
-  const isTaken = (name: string) => existingNames.some((n) => n.toLowerCase() === name.toLowerCase());
-  let name = `${base}.yrj`;
-  for (let i = 2; isTaken(name) && i < 1000; i++) {
-    name = `${base}-${i}.yrj`;
-  }
-
-  await putBytes(DATA_BASE + encodeURIComponent(name), bytes);
-  return { kind: 'file', name };
+  await saveServerProject(target, project);
+  return target;
 }

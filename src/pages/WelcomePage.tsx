@@ -12,7 +12,7 @@ import {
   installSampleWorkspace,
 } from '../utils/tauri';
 import { recordAuditLog } from '../utils/auditLog';
-import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjProjectAsServerDir, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
 import { grantWebUnlock, grantWebViewUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
@@ -283,16 +283,11 @@ export default function WelcomePage() {
     }
   };
 
-  // 首页导入 YRJ 档案：解包（加密档案需先输入密码），上传到服务器数据目录并打开
-  const finishYrjImport = async (
-    bytes: Uint8Array<ArrayBuffer>,
-    fileName: string,
-    project: FamilyProject,
-    pwd?: string
-  ) => {
+  // 首页导入 YRJ 档案：解包（加密档案需先输入密码），展开为服务器文件夹档案并打开
+  const finishYrjImport = async (fileName: string, project: FamilyProject, pwd?: string) => {
     let target: ServerTarget | null = null;
     if (!isTauri()) {
-      target = await saveYrjFileToServer(fileName, bytes);
+      target = await saveYrjProjectAsServerDir(fileName, project);
     }
     await importProjectFromJSON(project);
     if (target) {
@@ -305,7 +300,7 @@ export default function WelcomePage() {
     setYrjUnlockError('');
     void recordAuditLog(
       '导入 YRJ 档案',
-      `导入 YRJ 档案「${fileName}」为家谱「${project.meta.familyName}」${target ? `，保存至服务器档案 ${target.name}` : ''}${pwd ? '（已输入密码解密）' : ''}`,
+      `导入 YRJ 档案「${fileName}」为家谱「${project.meta.familyName}」${target ? `，展开保存至服务器目录 ${target.name}` : ''}${pwd ? '（已输入密码解密）' : ''}`,
       { serverTarget: target, familyName: project.meta.familyName }
     );
     navigate('/tree');
@@ -322,7 +317,7 @@ export default function WelcomePage() {
       const bytes = new Uint8Array(await file.arrayBuffer());
       try {
         const project = await unpackYrjBytes(bytes);
-        await finishYrjImport(bytes, file.name, project);
+        await finishYrjImport(file.name, project);
       } catch (e: any) {
         if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
           setYrjUnlockPassword('');
@@ -348,7 +343,7 @@ export default function WelcomePage() {
     setYrjUnlockError('');
     try {
       const project = await unpackYrjBytes(pendingYrjImport.bytes, pwd);
-      await finishYrjImport(pendingYrjImport.bytes, pendingYrjImport.fileName, project, pwd);
+      await finishYrjImport(pendingYrjImport.fileName, project, pwd);
     } catch (e: any) {
       if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
         setYrjUnlockError('密码错误，请重新输入');
@@ -729,7 +724,7 @@ export default function WelcomePage() {
                 onClick={() => yrjInputRef.current?.click()}
                 disabled={importingYrj}
                 style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
-                title="导入 谱脉 YRJ 档案文件（.yrj），自动上传到服务器数据目录并打开"
+                title="导入 谱脉 YRJ 档案文件（.yrj），解包展开为服务器文件夹档案后打开"
               >
                 <span>📜</span>
                 <span>{importingYrj ? '正在导入…' : '导入 YRJ 档案'}</span>
