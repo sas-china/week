@@ -1159,7 +1159,7 @@ interface VideoLightboxProps {
   onClose: () => void;
   onSave: (videoId: string, caption: string, date: string) => void;
   readOnly?: boolean;
-  /** 手动触发服务端转码（老的 HEVC 视频没有自动转过时用），返回 skipped 表示本来就是兼容格式 */
+  /** 服务端后台转码：自动转码上线前上传的老视频，播放失败时静默补一次 */
   onConvert?: (videoId: string) => Promise<'skipped' | 'converted'>;
 }
 
@@ -1172,20 +1172,21 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: 
   const [converting, setConverting] = useState(false);
   const [convertMsg, setConvertMsg] = useState('');
 
-  const handleConvert = async () => {
-    if (!onConvert) return;
+  // 上传时已经统一压成 MP4，这里只兜住自动转码上线前上传的老视频：
+  // 浏览器解不出来就静默交给服务端转一次，完成后关掉灯箱让用户重新点开
+  const runConvert = async () => {
+    if (!onConvert || readOnly) return;
     setConverting(true);
-    setConvertMsg('');
     try {
       const res = await onConvert(video.id);
-      if (res === 'skipped') {
-        setConvertMsg('该视频已经是浏览器可直接播放的 MP4，无需处理。');
-      } else {
-        setConvertMsg('已转成 MP4，重新点开即可播放。');
-        setTimeout(onClose, 1400);
-      }
+      setConvertMsg(
+        res === 'skipped'
+          ? '该视频已是浏览器可直接播放的 MP4，可能是网络或解码器问题，试试「在新窗口打开」。'
+          : '已转成 MP4，重新点开即可播放。'
+      );
+      if (res === 'converted') setTimeout(onClose, 1600);
     } catch (err) {
-      setConvertMsg(err instanceof Error ? err.message : '转码失败，请稍后重试');
+      setConvertMsg(err instanceof Error ? err.message : '后台转码失败，请稍后重试');
     } finally {
       setConverting(false);
     }
@@ -1197,11 +1198,12 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: 
     setPlayFailed(true);
     const src = e.currentTarget?.src || convertLocalSrc(video.path);
     void probeVideoCodec(src).then((codec) => {
-      setCodecHint(
-        codec === 'hevc'
-          ? '该视频是 H.265/HEVC 编码，当前浏览器不能解码播放。可点下面的「在新窗口打开」交给系统播放器，或在手机相机里把视频编码改成 H.264（兼容模式）后重新上传。'
-          : '当前浏览器未能播放该视频，可点下面的「在新窗口打开」试试。'
-      );
+      if (codec === 'hevc') {
+        setCodecHint('该视频是 H.265/HEVC 编码，当前浏览器不能解码播放，已自动交给服务器转成 MP4。');
+        void runConvert();
+      } else {
+        setCodecHint('当前浏览器未能播放该视频，可点下面的「在新窗口打开」试试。');
+      }
     });
   };
 
@@ -1249,17 +1251,13 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: 
               poster={video.thumbnail ? convertLocalSrc(video.thumbnail) : undefined}
               onError={handlePlayError}
             />
-            {/* 内嵌播放失败时给出原因、兜底入口和一键转码 */}
+            {/* 内嵌播放失败时给出原因和兜底入口，HEVC 由后台自动转码 */}
             {playFailed && (
               <div className="lightbox-play-fallback">
                 <div>{codecHint || '当前浏览器未能播放该视频，可点下面的链接试试。'}</div>
+                {converting && <div className="lightbox-convert-msg">正在后台转码成 MP4…（大文件需要几分钟）</div>}
                 <div className="lightbox-fallback-actions">
                   <a className="lightbox-fallback-link" href={convertLocalSrc(video.path)} target="_blank" rel="noreferrer">在新窗口打开</a>
-                  {onConvert && !readOnly && (
-                    <button type="button" className="lightbox-convert-btn" onClick={handleConvert} disabled={converting}>
-                      {converting ? '正在转码…（大文件需要几分钟）' : '转码压缩成 MP4'}
-                    </button>
-                  )}
                 </div>
                 {convertMsg && <div className="lightbox-convert-msg">{convertMsg}</div>}
               </div>

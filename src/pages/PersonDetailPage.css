@@ -745,27 +745,6 @@
   text-decoration: underline;
 }
 
-.lightbox-convert-btn {
-  border: 1.5px solid var(--color-accent);
-  background-color: transparent;
-  color: var(--color-accent);
-  border-radius: var(--radius-md);
-  padding: 6px 14px;
-  font-size: var(--text-sm);
-  cursor: pointer;
-  transition: all var(--transition-fast);
-}
-
-.lightbox-convert-btn:hover:not(:disabled) {
-  background-color: var(--color-accent);
-  color: var(--color-text-inverse);
-}
-
-.lightbox-convert-btn:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
 .lightbox-convert-msg {
   margin-top: var(--space-2);
   color: var(--color-text-secondary);
