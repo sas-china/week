@@ -630,6 +630,12 @@ function TreePageContent() {
   // 主视角切换面板
   const [perspectivePickerOpen, setPerspectivePickerOpen] = useState(false);
   const [perspectiveQuery, setPerspectiveQuery] = useState('');
+  // 触屏设备打开面板时不自动聚焦搜索框，避免 iOS Safari 自动唤起键盘并推挤视口；桌面端保留直接输入
+  const [autoFocusPickerSearch] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
+  );
+  // 手机端切换主视角后，等待新视角的节点布局完成再适应整棵树
+  const pendingMobileFitRef = useRef<string | null>(null);
   // 同辈排序面板：以某位成员为锚点，调整其兄弟姐妹的长幼顺序
   const [sortPersonId, setSortPersonId] = useState<string | null>(null);
   // 悬停的人物卡片 id：用于悬停时高亮"主视角 → 该人"的关系路径连线
@@ -2460,6 +2466,18 @@ function TreePageContent() {
     buildGraph();
   }, [buildGraph]);
 
+  // 手机端切换主视角：等 buildGraph 按新主视角重建完节点后再适应整棵树，
+  // 避免在弹层关闭、布局重算的竞态里用不稳定的尺寸计算缩放
+  useEffect(() => {
+    const pendingId = pendingMobileFitRef.current;
+    if (!pendingId) return;
+    const target = nodes.find((n) => n.id === pendingId);
+    if (!target || !(target.data as { isPerspective?: boolean } | undefined)?.isPerspective) return;
+    pendingMobileFitRef.current = null;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
+  }, [nodes, fitView]);
+
   // 进入家谱树时的视口初始化（每个项目在本项目运行期间只自动定位一次）：
   // - 本次运行内首次进入该项目：播放"全景 → 聚焦主视角"的开场
   // - 之后再次进入该项目：恢复到上次离开时停留的位置（手动平移/缩放过的视口）
@@ -2652,21 +2670,25 @@ function TreePageContent() {
       setDefaultPerspective(personId);
       setPerspectivePickerOpen(false);
       setPerspectiveQuery('');
+      // 关闭面板时主动让搜索框失焦，先收起 iOS 键盘再做视口调整
+      const activeElement = document.activeElement;
+      if (activeElement instanceof HTMLElement && activeElement.closest('.perspective-picker')) {
+        activeElement.blur();
+      }
+      // 手机屏幕较窄，切换主视角后保持整棵树完整显示，避免放大到溢出屏幕
+      if (window.matchMedia('(max-width: 768px)').matches) {
+        pendingMobileFitRef.current = personId;
+        return;
+      }
       // 等布局按新主视角重算完，再把视图平滑移到该成员身上
       window.setTimeout(() => {
-        // 手机屏幕较窄，切换主视角后保持整棵树完整显示，避免放大到溢出屏幕
-        if (window.matchMedia('(max-width: 768px)').matches) {
-          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-          fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
-          return;
-        }
         const node = getNodes().find((n) => n.id === personId);
         if (node) {
           setCenter(node.position.x, node.position.y, { zoom: ENTRY_FOCUS_ZOOM, duration: 600 });
         }
       }, 80);
     },
-    [setDefaultPerspective, getNodes, setCenter, fitView]
+    [setDefaultPerspective, getNodes, setCenter]
   );
 
   const focusPerspective = useCallback(() => {
@@ -3052,7 +3074,7 @@ function TreePageContent() {
               placeholder="搜索姓名或称谓（如：大伯、二哥）"
               value={perspectiveQuery}
               onChange={(e) => setPerspectiveQuery(e.target.value)}
-              autoFocus
+              autoFocus={autoFocusPickerSearch}
             />
 
             <div className="perspective-picker-list">

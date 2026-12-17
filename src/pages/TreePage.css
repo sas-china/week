@@ -839,7 +839,8 @@
 .perspective-picker-search {
   margin: var(--space-3) var(--space-4) var(--space-2);
   padding: 8px 12px;
-  font-size: var(--text-sm);
+  /* iOS Safari 会在聚焦字号小于 16px 的输入框时自动放大整页，保持 1rem 防止切换主视角时页面缩放 */
+  font-size: 1rem;
   color: var(--color-text-primary);
   background-color: var(--color-bg-input);
   border: 1px solid var(--color-border);
