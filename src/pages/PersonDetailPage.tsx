@@ -1264,15 +1264,6 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: 
                 {convertMsg && <div className="lightbox-convert-msg">{convertMsg}</div>}
               </div>
             )}
-            {/* 能正常播放时也留一个入口：历史视频统一收成 MP4，体积更小、换设备也能直接播 */}
-            {!playFailed && onConvert && !readOnly && (
-              <div className="lightbox-video-tools">
-                <button type="button" className="lightbox-convert-btn" onClick={handleConvert} disabled={converting}>
-                  {converting ? '正在转码…（大文件需要几分钟）' : '转码压缩成 MP4'}
-                </button>
-                {convertMsg && <span className="lightbox-convert-msg">{convertMsg}</span>}
-              </div>
-            )}
           </div>
           <div className="lightbox-sidebar">
             <div className="lightbox-sidebar-title">视频备注</div>
