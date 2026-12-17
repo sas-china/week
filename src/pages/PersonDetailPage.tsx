@@ -569,6 +569,15 @@ export default function PersonDetailPage() {
 
   return (
     <div className="person-detail-page">
+      <div className="person-detail-back-row">
+        <button
+          type="button"
+          className="person-detail-back-btn"
+          onClick={() => navigate('/tree')}
+        >
+          <span aria-hidden="true">←</span> 返回家谱
+        </button>
+      </div>
       {/* 头部信息 */}
       <div className={`person-detail-header ${canDisplaySrc(person.avatarRect) ? 'has-rect-avatar' : ''}`}>
         <div className="person-detail-avatar">

@@ -1628,6 +1628,8 @@ function TreePageContent() {
     const graphNodes: Node[] = personsList.map((person) => ({
       id: person.id,
       type: 'person',
+      // React Flow 只给可拖动节点加 nopan；锁定位置后节点失去该类会被画布平移吞掉双击事件，这里固定保留
+      className: 'nopan',
       position: { x: 0, y: 0 },
       data: {
         person,
