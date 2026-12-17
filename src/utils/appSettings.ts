@@ -16,8 +16,8 @@ export interface AppPrefs {
   lastRunVersion?: string;
   /** 操作日志中显示的修改人署名 */
   operatorName?: string;
-  /** 未手动设置署名时自动随机生成并固定保存的本机署名 */
-  autoOperatorName?: string;
+  /** 未手动设置署名时，按家谱名称随机生成的 4 位数字后缀（家谱名称 → 后缀），本机固定 */
+  autoOperatorTags?: Record<string, string>;
 }
 
 export interface SyncSettings {
