@@ -8,6 +8,8 @@ RUN npm run build
 FROM nginx:alpine
 # worker 以 root 运行，才能对挂载进来的数据目录执行 WebDAV PUT 写入
 RUN sed -i -E 's/^user\s+nginx;/user root;/' /etc/nginx/nginx.conf
+# 家谱数据挂载点：docker run -v /hdd/share/yiranji:/data:rw
+RUN mkdir -p /data
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
