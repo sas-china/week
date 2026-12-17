@@ -12,7 +12,7 @@
 
 import type { FamilyProject, Person } from '../types';
 import { yrjDecryptGcm } from './yrjCrypto';
-import { sha256 } from './index';
+import { sha256, hasWebUnlock, webUnlockScope } from './index';
 
 const DATA_BASE = '/data/';
 const MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x49, 0x00]; // "YIRANJI\0"
@@ -21,6 +21,14 @@ const YRP_MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x50, 0x00]; // "YIRANJP\
 const YRP_HEADER_SIZE = 16;
 
 export type ServerTargetKind = 'file' | 'dir';
+
+/** 打开服务器家谱后获得的权限：view=只读浏览，edit=可编辑 */
+export type ServerUnlockMode = 'view' | 'edit';
+
+export interface LoadedServerProject {
+  project: FamilyProject;
+  unlock: ServerUnlockMode;
+}
 
 export interface ServerProjectEntry {
   kind: ServerTargetKind;
@@ -329,8 +337,32 @@ export async function fetchServerProjects(): Promise<ServerProjectEntry[]> {
   );
 }
 
+/**
+ * 判定打开服务器家谱后能获得的权限：
+ * - 设置了只读密码：打开时必须输入密码；只读密码 → 只读浏览，编辑密码 → 可编辑
+ * - 未设置只读密码：直接进入家谱树；设有编辑密码时先只读浏览（编辑需输入编辑密码）
+ */
+async function resolveUnlockMode(
+  project: FamilyProject,
+  password: string | undefined,
+  serverName: string
+): Promise<ServerUnlockMode> {
+  const viewHash = project.meta.viewPasswordHash;
+  const editHash = project.meta.hasPassword ? project.meta.passwordHash : undefined;
+  if (!viewHash) {
+    return editHash ? 'view' : 'edit';
+  }
+  // 已用编辑密码解锁过的档案在保活期内无需重复输入
+  if (hasWebUnlock(webUnlockScope(project.meta.familyName, serverName))) return 'edit';
+  if (!password) throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
+  const inputHash = await sha256(password);
+  if (inputHash === viewHash) return 'view';
+  if (editHash && inputHash === editHash) return 'edit';
+  throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
+}
+
 /** 下载并解包服务器上的某个家谱档案 */
-export async function loadServerProject(entry: ServerProjectEntry, password?: string): Promise<FamilyProject> {
+export async function loadServerProject(entry: ServerProjectEntry, password?: string): Promise<LoadedServerProject> {
   if (entry.kind === 'dir') {
     const res = await fetch(entry.url + 'project.yrp', { cache: 'no-store' });
     if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
@@ -338,13 +370,7 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
     if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
     const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
     if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
-    // 文件夹档案设置了保护密码时，打开即要求输入密码（与桌面版 project.yrp 的密码校验同源）
-    if (project.meta.hasPassword && project.meta.passwordHash) {
-      const inputHash = password ? await sha256(password) : '';
-      if (inputHash !== project.meta.passwordHash) {
-        throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
-      }
-    }
+    const unlock = await resolveUnlockMode(project, password, entry.fileName);
     // 媒体直接引用服务器 URL（不占内存），同时记录映射供保存时还原
     rewriteMediaPaths(project, (original) => {
       const rel = extractMediaRel(original);
@@ -353,18 +379,21 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
       mediaRefs.set(src, { relPath: rel, originalPath: original });
       return src;
     });
-    return project;
+    return { project, unlock };
   }
 
   const res = await fetch(entry.url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (entry.fileName.toLowerCase().endsWith('.yrj')) {
-    return unpackYrjBytes(bytes, password);
+    // 加密档案解密即拥有编辑权
+    const project = await unpackYrjBytes(bytes, password);
+    return { project, unlock: 'edit' };
   }
   const project = JSON.parse(new TextDecoder().decode(bytes)) as FamilyProject;
   if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱 JSON 文件');
-  return project;
+  const unlock = await resolveUnlockMode(project, password, entry.fileName);
+  return { project, unlock };
 }
 
 /**

@@ -299,7 +299,7 @@ interface FamilyStore {
   /** 网页版：当前档案在服务器上的保存目标（null 表示仅存浏览器本地缓存） */
   serverTarget: ServerTarget | null;
   setServerTarget: (target: ServerTarget | null) => void;
-  /** 网页版只读锁定：档案设置了保护密码时默认只读，输入正确密码后解锁编辑 */
+  /** 网页版只读锁定：档案设置了编辑密码时默认只读，输入正确密码后解锁编辑 */
   webLocked: boolean;
   setWebLocked: (locked: boolean) => void;
   /** 最近一次打开旧档案时的数据迁移报告（有断链才非空） */
@@ -342,6 +342,8 @@ interface FamilyStore {
   // 元数据操作
   updateMeta: (updates: Partial<FamilyMeta>) => void;
   changeProjectPassword: (newPassword: string | null) => Promise<void>;
+  /** 设置只读密码：网页端打开家谱时校验；传 null 取消 */
+  changeViewPassword: (newPassword: string | null) => Promise<void>;
 
   // 人员操作
   addPerson: (personData?: Partial<Person>) => string;
@@ -461,7 +463,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     writeAudit(
       get,
       '新建家谱',
-      `新建家谱「${meta.familyName}」（${targetText}）${password ? '，已设置保护密码' : ''}`,
+      `新建家谱「${meta.familyName}」（${targetText}）${password ? '，已设置编辑密码' : ''}`,
       serverTarget
     );
 
@@ -629,7 +631,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       writeAudit(
         get,
         '打开家谱',
-        `打开家谱「${project.meta.familyName}」（工作区：${workspacePath}）${password ? '，已输入保护密码' : ''}`
+        `打开家谱「${project.meta.familyName}」（工作区：${workspacePath}）${password ? '，已输入编辑密码' : ''}`
       );
       return true;
     } catch (err) {
@@ -996,13 +998,39 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
 
     const action = newPassword ? (wasProtected ? '修改密码保护' : '设置密码保护') : '取消密码保护';
     const content = newPassword
-      ? `${wasProtected ? '修改' : '设置'}家谱「${updatedProject.meta.familyName}」的保护密码`
-      : `取消家谱「${updatedProject.meta.familyName}」的保护密码`;
+      ? `${wasProtected ? '修改' : '设置'}家谱「${updatedProject.meta.familyName}」的编辑密码`
+      : `取消家谱「${updatedProject.meta.familyName}」的编辑密码`;
+    writeAudit(get, action, content);
+  },
+
+  changeViewPassword: async (newPassword: string | null) => {
+    const { project, currentProjectId } = get();
+    if (!project || !currentProjectId) return;
+
+    const hadViewPassword = !!project.meta.viewPasswordHash;
+    const viewPasswordHash = newPassword ? await sha256(newPassword) : undefined;
+
+    const updatedProject = {
+      ...project,
+      meta: {
+        ...project.meta,
+        viewPasswordHash,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+
+    set({ project: updatedProject, isDirty: true });
+
+    autoSave(get);
+
+    const action = newPassword ? (hadViewPassword ? '修改只读密码' : '设置只读密码') : '取消只读密码';
+    const content = newPassword
+      ? `${hadViewPassword ? '修改' : '设置'}家谱「${updatedProject.meta.familyName}」的只读密码`
+      : `取消家谱「${updatedProject.meta.familyName}」的只读密码`;
     writeAudit(get, action, content);
   },
 
   // ==================== 人员操作 ====================
-
   addPerson: (personData?: Partial<Person>) => {
     const { project } = get();
     if (!project) return '';

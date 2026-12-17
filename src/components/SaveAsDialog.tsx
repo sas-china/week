@@ -165,7 +165,7 @@ export default function SaveAsDialog({
   const handleConfirm = async () => {
     if (isExporting) return;
     if (webLocked) {
-      notify('请先输入保护密码解锁登录后再使用家谱导出。', 'error');
+      notify('请先输入编辑密码解锁登录后再使用家谱导出。', 'error');
       return;
     }
     setIsExporting(true);
