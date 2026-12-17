@@ -27,7 +27,7 @@ import {
 } from '../utils/mediaPaths';
 import { lockBodyScroll } from '../utils/bodyScrollLock';
 import ImageViewer, { type ViewerImage } from '../components/ImageViewer';
-import type { Photo, VideoFile } from '../types';
+import type { AudioFile, Photo, VideoFile } from '../types';
 import { getAdoptiveFathers, getAdoptiveMothers } from '../types';
 import './PersonDetailPage.css';
 
@@ -46,6 +46,8 @@ export default function PersonDetailPage() {
   // 灯箱状态：照片 / 视频
   const [lightboxPhoto, setLightboxPhoto] = useState<Photo | null>(null);
   const [lightboxVideo, setLightboxVideo] = useState<VideoFile | null>(null);
+  // 音频没有画面，改名/备注用一个小编辑框
+  const [editingAudio, setEditingAudio] = useState<AudioFile | null>(null);
 
   // 通用图片查看器：照片墙某一张 / 头像大图
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
@@ -60,16 +62,17 @@ export default function PersonDetailPage() {
 
   // ESC 键关闭灯箱
   useEffect(() => {
-    if (!lightboxPhoto && !lightboxVideo) return;
+    if (!lightboxPhoto && !lightboxVideo && !editingAudio) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setLightboxPhoto(null);
         setLightboxVideo(null);
+        setEditingAudio(null);
       }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [lightboxPhoto, lightboxVideo]);
+  }, [lightboxPhoto, lightboxVideo, editingAudio]);
 
   if (!person) {
     return (
@@ -520,6 +523,17 @@ export default function PersonDetailPage() {
     updatePerson(id, { videoFiles: updatedVideos });
   };
 
+  // 音频：编辑框保存名称/备注与日期
+  const handleSaveAudioMeta = (audioId: string, caption: string, date: string) => {
+    if (!id) return;
+    updatePerson(id, {
+      audioFiles: person.audioFiles.map((a) =>
+        a.id === audioId ? { ...a, caption, date: date || undefined } : a
+      ),
+    });
+    setEditingAudio(null);
+  };
+
   // 老视频（自动转码上线前上传的）在播放失败时就地补一次服务端转码
   const handleConvertVideo = async (videoId: string): Promise<'skipped' | 'converted'> => {
     const target = useFamilyStore.getState().serverTarget;
@@ -873,6 +887,9 @@ export default function PersonDetailPage() {
       <div className="detail-section">
         <div className="detail-section-header">
           <div className="detail-section-title">音频</div>
+          {person.audioFiles.length > 0 && !webLocked && (
+            <span className="detail-section-hint">点击名称可编辑</span>
+          )}
         </div>
         {person.audioFiles.length > 0 ? (
           <div className="audio-list">
@@ -884,8 +901,15 @@ export default function PersonDetailPage() {
                 >
                   {playingAudioId === audio.id ? '⏸' : '▶'}
                 </button>
-                <div className="audio-item-info">
-                  <div className="audio-item-caption">{audio.caption || '音频文件'}</div>
+                <div
+                  className={webLocked ? 'audio-item-info' : 'audio-item-info editable'}
+                  onClick={() => !webLocked && setEditingAudio(audio)}
+                  title={webLocked ? undefined : '点击编辑名称和日期'}
+                >
+                  <div className="audio-item-caption">
+                    {audio.caption || '音频文件'}
+                    {!webLocked && <span className="audio-item-edit">✎</span>}
+                  </div>
                   {audio.date && <div className="audio-item-date">{formatDate(audio.date)}</div>}
                 </div>
                 {!webLocked && (
@@ -1027,6 +1051,16 @@ export default function PersonDetailPage() {
           onSave={handleSaveVideoMeta}
           readOnly={webLocked}
           onConvert={webLocked ? undefined : handleConvertVideo}
+        />
+      )}
+
+      {/* 音频信息编辑框 */}
+      {editingAudio && (
+        <AudioMetaEditor
+          audio={editingAudio}
+          onClose={() => setEditingAudio(null)}
+          onSave={handleSaveAudioMeta}
+          readOnly={webLocked}
         />
       )}
 
@@ -1301,6 +1335,94 @@ function VideoLightbox({ video, onClose, onSave, readOnly = false, onConvert }: 
             )}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface AudioMetaEditorProps {
+  audio: AudioFile;
+  onClose: () => void;
+  onSave: (audioId: string, caption: string, date: string) => void;
+  readOnly?: boolean;
+}
+
+/** 音频没有画面可点开，用这个居中小卡片改名称/备注和录制日期 */
+function AudioMetaEditor({ audio, onClose, onSave, readOnly = false }: AudioMetaEditorProps) {
+  const [caption, setCaption] = useState(audio.caption || '');
+  const [date, setDate] = useState(audio.date || '');
+  const [dirty, setDirty] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setCaption(audio.caption || '');
+    setDate(audio.date || '');
+    setDirty(false);
+    inputRef.current?.focus();
+  }, [audio.id]);
+
+  useEffect(() => {
+    return lockBodyScroll();
+  }, []);
+
+  const fileName = decodeURIComponent(audio.path.split(/[\\/]/).pop() || '');
+
+  const handleSave = () => {
+    onSave(audio.id, caption.trim(), date);
+  };
+
+  return (
+    <div className="lightbox-overlay" onClick={onClose}>
+      <div className="audio-meta-card" onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="lightbox-close-btn" onClick={onClose} aria-label="关闭">
+          ×
+        </button>
+        <div className="audio-meta-title">音频信息</div>
+        <div className="audio-meta-file" title={fileName}>{fileName}</div>
+        <div className="lightbox-form-group">
+          <label className="lightbox-form-label">名称 / 备注</label>
+          <input
+            ref={inputRef}
+            type="text"
+            className="lightbox-form-input"
+            value={caption}
+            onChange={(e) => {
+              setCaption(e.target.value);
+              setDirty(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !readOnly) handleSave();
+            }}
+            placeholder="给这段音频起个名字..."
+            readOnly={readOnly}
+          />
+        </div>
+        <div className="lightbox-form-group">
+          <label className="lightbox-form-label">录制日期</label>
+          <input
+            type="date"
+            className="lightbox-form-input"
+            value={date}
+            onChange={(e) => {
+              setDate(e.target.value);
+              setDirty(true);
+            }}
+            readOnly={readOnly}
+            disabled={readOnly}
+          />
+        </div>
+        {!readOnly && (
+          <div className="lightbox-sidebar-actions">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleSave}
+              disabled={!dirty}
+            >
+              💾 保存
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
