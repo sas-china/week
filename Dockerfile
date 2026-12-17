@@ -8,6 +8,9 @@ RUN npm run build
 FROM nginx:alpine
 # worker 以 root 运行，才能对挂载进来的数据目录执行 WebDAV PUT 写入
 RUN sed -i -E 's/^user\s+nginx;/user root;/' /etc/nginx/nginx.conf
+# 补充 iOS 常见媒体类型：默认 mime.types 不认识 .quicktime/.aac/.heic，
+# 会被当作 application/octet-stream 返回，手机浏览器就不播放已上传的视频
+RUN sed -i 's|^}|    video/quicktime                                  quicktime;\n    audio/aac                                        aac;\n    image/heic                                       heic;\n    image/heif                                       heif;\n}|' /etc/nginx/mime.types
 # 家谱数据挂载点：docker run -v /hdd/share/yiranji:/data:rw
 RUN mkdir -p /data
 COPY nginx.conf /etc/nginx/conf.d/default.conf

@@ -94,13 +94,34 @@ export function resetSampleEntry() {
   saveAppPrefs(prefs);
 }
 
-/** 读取操作日志的修改人署名（未设置时使用默认署名） */
-export function getOperatorName(): string {
-  const saved = (getAppPrefs().operatorName || '').trim();
-  return saved || (isTauri() ? '桌面用户' : '网页用户');
+/** 随机生成本机固定署名后缀（4 位大写字母数字） */
+function randomOperatorTag(): string {
+  const bytes = new Uint8Array(3);
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 4).toUpperCase();
 }
 
-/** 设置操作日志的修改人署名；传空字符串恢复默认署名 */
+/**
+ * 读取操作日志的修改人署名。
+ * 未手动设置时随机生成一个「网页用户-XXXX / 桌面用户-XXXX」并写回本地，之后固定沿用，
+ * 这样同一台设备的多条日志能区分出是同一个人操作，也不会全部堆在「网页用户」名下。
+ */
+export function getOperatorName(): string {
+  const prefs = getAppPrefs();
+  const saved = (prefs.operatorName || '').trim();
+  if (saved) return saved;
+  const auto = (prefs.autoOperatorName || '').trim();
+  if (auto) return auto;
+  const generated = `${isTauri() ? '桌面用户' : '网页用户'}-${randomOperatorTag()}`;
+  saveAppPrefs({ ...prefs, autoOperatorName: generated });
+  return generated;
+}
+
+/** 设置操作日志的修改人署名；传空字符串恢复为本机随机固定署名 */
 export function setOperatorName(name: string): string {
   const trimmed = name.trim().slice(0, 30);
   const prefs = { ...getAppPrefs() };

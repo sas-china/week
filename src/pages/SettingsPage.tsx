@@ -1075,7 +1075,7 @@ export default function SettingsPage() {
                 <div className="settings-section" id="audit-log-section">
                   <div className="settings-section-title">操作日志</div>
                   <p className="dev-tool-desc">
-                    自动记录新建、导入、保存、人员与亲属关系修改、清理无用媒体等操作，每条包含修改人、日期时间、操作内容与登录 IP，
+                    自动记录新建、导入、保存、人员与亲属关系修改、清理无用媒体等操作，每条包含修改人、日期时间、操作内容、登录 IP 与来源设备（系统 / 机型 / 浏览器），
                     保存在当前家谱数据目录中，最多保留最近 {AUDIT_LOG_LIMIT} 条。
                   </p>
                   <div className="audit-operator-row">
@@ -1089,7 +1089,7 @@ export default function SettingsPage() {
                         maxLength={30}
                         autoComplete="off"
                         spellCheck={false}
-                        placeholder={`默认：${isTauri() ? '桌面用户' : '网页用户'}`}
+                        placeholder="清空则使用本机随机生成的固定署名"
                         onChange={(e) => setOperatorInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
@@ -1138,7 +1138,7 @@ export default function SettingsPage() {
                             <div className="audit-log-foot">
                               <span>修改人：{entry.operator}</span>
                               <span>登录 IP：{entry.ip}</span>
-                              {entry.source && <span>{entry.source}</span>}
+                              {entry.source && <span>来源：{entry.source}</span>}
                             </div>
                           </div>
                         ))}
