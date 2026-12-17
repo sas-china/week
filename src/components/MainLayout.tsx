@@ -29,6 +29,8 @@ export default function MainLayout() {
     serverTarget,
     webLocked,
     setWebLocked,
+    historyPreview,
+    completeHistoryRestore,
   } = useFamilyStore();
   const cleanup = useMediaCleanupStore();
   const navigate = useNavigate();
@@ -53,11 +55,19 @@ export default function MainLayout() {
   const [loggedOut, setLoggedOut] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // 历史版本预览：恢复确认弹窗与恢复中状态
+  const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
+  const [restoringHistory, setRestoringHistory] = useState(false);
+
   // 未登录（只读锁定）或已退出登录时，整个家谱导出不可使用
   const exportLocked = webLocked || loggedOut;
 
-  // 打开解锁密码弹窗（每次打开重置输入与错误提示）
+  // 打开解锁密码弹窗（每次打开重置输入与错误提示）；历史版本预览期间不允许解锁编辑
   const openUnlockDialog = useCallback(() => {
+    if (useFamilyStore.getState().historyPreview) {
+      setToast({ text: '历史版本预览模式下仅可只读浏览，请先恢复该版本或退出预览。', type: 'info' });
+      return;
+    }
     setUnlockPwd('');
     setUnlockErr('');
     setUnlockOpen(true);
@@ -173,6 +183,11 @@ export default function MainLayout() {
 
   // 输入软件中设置的「编辑密码」解锁编辑（与桌面版加密密码同源：meta.passwordHash）
   const handleUnlock = async () => {
+    if (useFamilyStore.getState().historyPreview) {
+      closeUnlockDialog();
+      setToast({ text: '历史版本预览模式下仅可只读浏览，请先恢复该版本或退出预览。', type: 'info' });
+      return;
+    }
     const editHash = project?.meta.passwordHash;
     const viewHash = project?.meta.viewPasswordHash;
     if (!editHash && !viewHash) return;
@@ -263,6 +278,52 @@ export default function MainLayout() {
     }
     closeProject();
     navigate('/');
+  };
+
+  // 退出历史版本预览：不保存任何内容，直接回首页（不自动打开最新家谱）
+  const handleExitHistoryPreview = () => {
+    try {
+      sessionStorage.setItem(SKIP_AUTO_OPEN_KEY, '1');
+    } catch {
+      // 存储不可用时忽略
+    }
+    closeProject();
+    navigate('/');
+  };
+
+  // 将家谱恢复到当前预览的历史版本（当前版本会先自动存入历史，可再次回退）
+  const handleRestoreHistory = async () => {
+    if (!historyPreview || restoringHistory) return;
+    setRestoringHistory(true);
+    try {
+      const { restoreServerHistoryVersion } = await import('../utils/serverViewer');
+      const preview = historyPreview;
+      const restored = await restoreServerHistoryVersion(preview.dirName, preview.versionUrl);
+      const hasEditPassword = !!restored.meta.hasPassword && !!restored.meta.passwordHash;
+      if (!isTauri() && hasEditPassword) {
+        grantWebUnlock(webUnlockScope(restored.meta.familyName, preview.dirName));
+      }
+      const locked = !isTauri() && !hasEditPassword && !!restored.meta.viewPasswordHash;
+      completeHistoryRestore(restored, preview.dirName, locked);
+      setConfirmRestoreOpen(false);
+      const versionTime = new Date(preview.ts).toLocaleString();
+      void recordAuditLog(
+        '恢复历史版本',
+        `将家谱「${restored.meta.familyName}」恢复到历史版本「${preview.slotLabel}」（${versionTime}）`,
+        { serverTarget: { kind: 'dir', name: preview.dirName }, familyName: restored.meta.familyName }
+      );
+      notify(
+        locked
+          ? `已恢复到「${preview.slotLabel}」版本（${versionTime}），当前为只读浏览。`
+          : `已恢复到「${preview.slotLabel}」版本（${versionTime}），修改会自动保存。`,
+        'success'
+      );
+    } catch (e: any) {
+      setConfirmRestoreOpen(false);
+      notify(`恢复历史版本失败：${e?.message || e}`, 'error');
+    } finally {
+      setRestoringHistory(false);
+    }
   };
 
   return (
@@ -397,7 +458,28 @@ export default function MainLayout() {
 
       {/* 主内容区 */}
       <main className="main-content">
-        {webLocked && (
+        {historyPreview ? (
+          <div className="web-lock-banner history-preview-banner">
+            <span className="web-lock-banner-icon">🕘</span>
+            <div className="web-lock-banner-text">
+              历史版本预览（只读）：{project?.meta.familyName || historyPreview.familyName} · {historyPreview.slotLabel}（{new Date(historyPreview.ts).toLocaleString()}）。确认无误后可恢复到此版本，预览期间的修改不会保存。
+            </div>
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={restoringHistory}
+              onClick={() => setConfirmRestoreOpen(true)}
+            >
+              恢复此版本
+            </button>
+            <button
+              className="btn btn-secondary btn-sm"
+              disabled={restoringHistory}
+              onClick={handleExitHistoryPreview}
+            >
+              退出预览
+            </button>
+          </div>
+        ) : webLocked && (
           <div className="web-lock-banner">
             <span className="web-lock-banner-icon">🔒</span>
             <div className="web-lock-banner-text">
@@ -484,6 +566,41 @@ export default function MainLayout() {
           </span>
           <span className="saveas-toast-text">{toast.text}</span>
           <button className="saveas-toast-close" aria-label="关闭">✕</button>
+        </div>
+      )}
+
+      {/* 恢复到历史版本确认弹窗 */}
+      {confirmRestoreOpen && historyPreview && (
+        <div className="custom-dialog-overlay" onClick={() => { if (!restoringHistory) setConfirmRestoreOpen(false); }}>
+          <div className="custom-dialog-box animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '400px' }}>
+            <div className="custom-dialog-header">
+              <span className="custom-dialog-icon">🕘</span>
+              <span className="custom-dialog-title">恢复到历史版本</span>
+            </div>
+            <div className="custom-dialog-message" style={{ textAlign: 'left', lineHeight: 1.7, fontSize: '13.5px' }}>
+              确定将家谱「{project?.meta.familyName || historyPreview.familyName}」恢复到「{historyPreview.slotLabel}」版本（{new Date(historyPreview.ts).toLocaleString()}）吗？
+              <br />
+              恢复前，当前版本会自动存入历史版本，恢复后仍可再次回退。
+            </div>
+            <div className="custom-dialog-buttons">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={restoringHistory}
+                onClick={() => setConfirmRestoreOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={restoringHistory}
+                onClick={handleRestoreHistory}
+              >
+                {restoringHistory ? '恢复中…' : '确定恢复'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

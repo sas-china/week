@@ -288,6 +288,19 @@ function describePersonChanges(before: Person, after: Person, updates: Partial<P
 
 // ==================== Store 定义 ====================
 
+/** 网页版历史版本只读预览状态（不落盘：预览期间不会保存到服务器或本地缓存） */
+export interface HistoryPreview {
+  /** 档案文件夹名（服务器目录名） */
+  dirName: string;
+  familyName: string;
+  /** 槽位名：最近一次修改 / 前一天修改 / … */
+  slotLabel: string;
+  /** 该历史版本的修改时间（毫秒） */
+  ts: number;
+  /** 历史版本快照文件 URL */
+  versionUrl: string;
+}
+
 interface FamilyStore {
   // 当前项目状态
   currentProjectId: string | null;
@@ -302,6 +315,12 @@ interface FamilyStore {
   /** 网页版只读锁定：档案设置了编辑密码时默认只读，输入正确密码后解锁编辑 */
   webLocked: boolean;
   setWebLocked: (locked: boolean) => void;
+  /** 网页版历史版本只读预览（非空表示当前展示的是历史版本，未恢复前不保存任何修改） */
+  historyPreview: HistoryPreview | null;
+  /** 进入历史版本只读预览 */
+  startHistoryPreview: (project: FamilyProject, preview: HistoryPreview) => void;
+  /** 完成历史版本恢复：切回正常可编辑/只读状态并绑定服务器档案 */
+  completeHistoryRestore: (project: FamilyProject, dirName: string, locked: boolean) => void;
   /** 最近一次打开旧档案时的数据迁移报告（有断链才非空） */
   dataMigrationReport: MigrationReport | null;
   clearDataMigrationReport: () => void;
@@ -375,6 +394,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   projectPassword: null,
   serverTarget: null,
   webLocked: false,
+  historyPreview: null,
   dataMigrationReport: null,
   formatBackupPath: null,
   isAnonymized: false,
@@ -681,6 +701,40 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   setServerTarget: (target) => set({ serverTarget: target }),
   setWebLocked: (locked) => set({ webLocked: locked }),
 
+  startHistoryPreview: (project, preview) =>
+    set({
+      currentProjectId: null,
+      project,
+      isDirty: false,
+      currentFilePath: null,
+      projectPassword: null,
+      serverTarget: null,
+      webLocked: true,
+      historyPreview: preview,
+      dataMigrationReport: null,
+    }),
+
+  completeHistoryRestore: (project, dirName, locked) => {
+    const projectId = uuidv4();
+    try {
+      saveProject(projectId, project);
+    } catch (e) {
+      // 服务器已恢复成功；本地缓存失败不影响使用
+      console.warn('本地缓存写入失败（服务器已恢复）:', e);
+    }
+    set({
+      currentProjectId: projectId,
+      project,
+      isDirty: false,
+      currentFilePath: null,
+      projectPassword: null,
+      serverTarget: { kind: 'dir', name: dirName },
+      webLocked: locked,
+      historyPreview: null,
+      dataMigrationReport: null,
+    });
+  },
+
   saveCustomLayout: (layout: Record<string, { x: number; y: number }>, mode?: TreeLayoutMode) => {
     const { project } = get();
     if (!project) return;
@@ -737,6 +791,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       projectPassword: null,
       serverTarget: null,
       webLocked: false,
+      historyPreview: null,
       dataMigrationReport: null,
     });
   },
