@@ -305,7 +305,7 @@ export async function recordAuditLog(
 ): Promise<void> {
   try {
     const storage = resolveStorage(ctx);
-    const operator = getOperatorName();
+    const operator = getOperatorName(ctx.familyName);
     const source = getSourceLabel();
     const ip = (await getClientIp()) || '未知';
     const entry: AuditLogEntry = {

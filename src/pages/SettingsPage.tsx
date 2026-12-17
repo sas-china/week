@@ -14,6 +14,7 @@ import {
   setLockPersonPositions,
   getOperatorName,
   setOperatorName,
+  hasManualOperatorName,
   type TreeLayoutMode,
 } from '../utils/appPrefs';
 import {
@@ -92,7 +93,7 @@ export default function SettingsPage() {
   };
 
   // 操作日志：修改人署名与日志列表
-  const [operatorInput, setOperatorInput] = useState(() => getOperatorName());
+  const [operatorInput, setOperatorInput] = useState(() => getOperatorName(project?.meta.familyName));
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState('');
@@ -129,8 +130,15 @@ export default function SettingsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverTarget, currentFilePath, project?.meta.familyName]);
 
+  // 换家谱时自动署名跟着变；手动指定过就不再覆盖
+  const operatorFamilyKey = project?.meta.familyName || '';
+  useEffect(() => {
+    if (hasManualOperatorName()) return;
+    setOperatorInput(getOperatorName(operatorFamilyKey));
+  }, [operatorFamilyKey]);
+
   const handleSaveOperator = () => {
-    const saved = setOperatorName(operatorInput);
+    const saved = setOperatorName(operatorInput, project?.meta.familyName);
     setOperatorInput(saved);
     showToast(`修改人署名已保存为「${saved}」`, 'success');
   };
@@ -1077,6 +1085,7 @@ export default function SettingsPage() {
                   <p className="dev-tool-desc">
                     自动记录新建、导入、保存、人员与亲属关系修改、清理无用媒体等操作，每条包含修改人、日期时间、操作内容、登录 IP 与来源设备（系统 / 机型 / 浏览器），
                     保存在当前家谱数据目录中，最多保留最近 {AUDIT_LOG_LIMIT} 条。
+                    未填写署名时，修改人按「家谱名称宗亲-4 位数字」生成（如 测试家谱宗亲-1234），后缀本机随机一次后固定沿用。
                   </p>
                   <div className="audit-operator-row">
                     <div className="form-group" style={{ marginBottom: 0, flex: 1 }}>
@@ -1089,7 +1098,7 @@ export default function SettingsPage() {
                         maxLength={30}
                         autoComplete="off"
                         spellCheck={false}
-                        placeholder="清空则使用本机随机生成的固定署名"
+                        placeholder="清空则使用「家谱名称宗亲-4位数字」自动署名"
                         onChange={(e) => setOperatorInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
