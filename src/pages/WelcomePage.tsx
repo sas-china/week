@@ -12,7 +12,7 @@ import {
   installSampleWorkspace,
 } from '../utils/tauri';
 import { recordAuditLog } from '../utils/auditLog';
-import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
 import { grantWebUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
@@ -21,23 +21,22 @@ import type { FamilyProject } from '../types';
 import './WelcomePage.css';
 
 /**
- * 网页版只读锁：档案在桌面软件里设置过「保护密码」时，网页默认只读。
- * 打开时已经输入过密码（如加密 .yrj 解密）则视为已解锁；
+ * 网页版只读锁：档案设置了编辑密码时，网页默认只读。
+ * 打开时已取得编辑权限（输入编辑密码）则视为已解锁；
  * 此前解锁过的档案在 4 小时内刷新页面保持解锁状态。
  */
-function applyWebReadOnly(project: FamilyProject, openedWithPassword?: string) {
+function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode) {
   const store = useFamilyStore.getState();
   const scope = webUnlockScope(project.meta?.familyName, store.serverTarget?.name);
-  if (!isTauri() && openedWithPassword && project.meta?.hasPassword) {
-    // 打开即带密码（加密档案解密），记录解锁状态供刷新后保活
+  const hasEditPassword = !!project.meta?.hasPassword && !!project.meta?.passwordHash;
+  if (!isTauri() && unlock === 'edit' && hasEditPassword) {
+    // 打开即取得编辑权限，记录解锁状态供刷新后保活
     grantWebUnlock(scope);
   }
   const locked =
     !isTauri() &&
-    !!project.meta?.hasPassword &&
-    !!project.meta?.passwordHash &&
-    !openedWithPassword &&
-    !hasWebUnlock(scope);
+    (unlock === 'view' ||
+      (hasEditPassword && unlock !== 'edit' && !hasWebUnlock(scope)));
   useFamilyStore.setState({ webLocked: locked });
 }
 
@@ -187,11 +186,11 @@ export default function WelcomePage() {
     const latest = list[0];
     setViewerLoadingName(latest.title);
     try {
-      const serverProject = await loadServerProject(latest);
+      const { project: serverProject, unlock } = await loadServerProject(latest);
       await importProjectFromJSON(serverProject);
       // 记录服务器保存目标：之后修改会自动保存回服务器
       setServerTarget({ kind: latest.kind, name: latest.fileName });
-      applyWebReadOnly(serverProject);
+      applyWebReadOnly(serverProject, unlock);
       void recordAuditLog(
         '打开家谱',
         `自动打开服务器${latest.kind === 'dir' ? '文件夹档案' : '档案'}「${latest.fileName}」`,
@@ -213,18 +212,18 @@ export default function WelcomePage() {
   const openServerEntry = async (entry: ServerProjectEntry, pwd?: string) => {
     setViewerLoadingName(entry.title);
     try {
-      const serverProject = await loadServerProject(entry, pwd);
+      const { project: serverProject, unlock } = await loadServerProject(entry, pwd);
       await importProjectFromJSON(serverProject);
       // 记录服务器保存目标与解密密码（加密档案保存时沿用同一密码）
       setServerTarget({ kind: entry.kind, name: entry.fileName });
-      if (pwd) useFamilyStore.setState({ projectPassword: pwd });
-      applyWebReadOnly(serverProject, pwd);
+      if (unlock === 'edit' && pwd) useFamilyStore.setState({ projectPassword: pwd });
+      applyWebReadOnly(serverProject, unlock);
       setPendingServerEntry(null);
       setServerUnlockPassword('');
       setServerUnlockError('');
       void recordAuditLog(
         '打开家谱',
-        `从服务器档案列表打开${entry.kind === 'dir' ? '文件夹档案' : '档案'}「${entry.fileName}」${pwd ? '，已输入保护密码' : ''}`,
+        `从服务器档案列表打开${entry.kind === 'dir' ? '文件夹档案' : '档案'}「${entry.fileName}」${pwd ? '，已输入访问密码' : ''}`,
         { serverTarget: { kind: entry.kind, name: entry.fileName }, familyName: serverProject.meta.familyName }
       );
       navigate('/tree');
@@ -261,7 +260,7 @@ export default function WelcomePage() {
       await importProjectFromJSON(project);
       if (target) {
         setServerTarget(target);
-        applyWebReadOnly(project);
+        applyWebReadOnly(project, 'edit');
       }
       void recordAuditLog(
         '导入 GEDCOM',
@@ -292,7 +291,7 @@ export default function WelcomePage() {
     if (target) {
       setServerTarget(target);
       if (pwd) useFamilyStore.setState({ projectPassword: pwd });
-      applyWebReadOnly(project, pwd);
+      applyWebReadOnly(project, 'edit');
     }
     setPendingYrjImport(null);
     setYrjUnlockPassword('');
@@ -1085,7 +1084,7 @@ export default function WelcomePage() {
             </div>
             <div className="modal-body">
               <div className="form-group">
-                <label className="form-label">家谱「{pendingServerEntry.title}」已受密码保护，请输入密码：</label>
+                <label className="form-label">家谱「{pendingServerEntry.title}」已设置访问密码，请输入密码：</label>
                 <input
                   type="password"
                   className="form-input"
@@ -1099,6 +1098,9 @@ export default function WelcomePage() {
                     }
                   }}
                 />
+                <div className="form-hint" style={{ marginTop: '8px' }}>
+                  只读密码：仅可浏览家谱；编辑密码：可直接进入编辑模式。
+                </div>
                 {serverUnlockError && (
                   <div className="form-hint" style={{ color: 'red', marginTop: '8px' }}>
                     {serverUnlockError}

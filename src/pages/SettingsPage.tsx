@@ -42,6 +42,7 @@ export default function SettingsPage() {
     project,
     updateMeta,
     changeProjectPassword,
+    changeViewPassword,
     isAnonymized,
     toggleAnonymization,
     currentFilePath,
@@ -53,7 +54,7 @@ export default function SettingsPage() {
   // 只读模式下拦截所有会修改档案的操作
   const blockedByLock = () => {
     if (webLocked) {
-      showToast('当前为只读浏览模式，请先在页面顶部输入保护密码解锁编辑。', 'error');
+      showToast('当前为只读浏览模式，请先在页面顶部输入编辑密码解锁编辑。', 'error');
       return true;
     }
     return false;
@@ -68,6 +69,9 @@ export default function SettingsPage() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswordSection, setShowPasswordSection] = useState(false);
+  const [viewPassword, setViewPassword] = useState('');
+  const [confirmViewPassword, setConfirmViewPassword] = useState('');
+  const [showViewPasswordSection, setShowViewPasswordSection] = useState(false);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
@@ -324,6 +328,100 @@ export default function SettingsPage() {
           await changeProjectPassword(null);
           showToast('成功取消密码保护！', 'success');
           setShowPasswordSection(false);
+          return true;
+        } catch {
+          setDialogPasswordError('操作失败，请重试');
+          return false;
+        }
+      },
+    });
+  };
+
+  // -------------------- 只读密码：设置 / 修改 / 取消 --------------------
+
+  /** 管理只读密码时的身份校验：优先用编辑密码，没有编辑密码则用当前只读密码 */
+  const verifyOwnerPassword = async (pswd?: string) => {
+    const inputHash = await sha256(pswd || '');
+    if (project.meta.hasPassword && project.meta.passwordHash) {
+      return inputHash === project.meta.passwordHash;
+    }
+    if (project.meta.viewPasswordHash) {
+      return inputHash === project.meta.viewPasswordHash;
+    }
+    return true;
+  };
+
+  const handleStartChangeViewPassword = () => {
+    if (blockedByLock()) return;
+    if (!project.meta.viewPasswordHash) {
+      setShowViewPasswordSection(true);
+      return;
+    }
+    setDialogPassword('');
+    setDialogPasswordError('');
+    setDialog({
+      show: true,
+      title: '验证身份',
+      message:
+        project.meta.hasPassword && project.meta.passwordHash
+          ? '修改只读密码前，请先输入编辑密码以确认身份。'
+          : '修改只读密码前，请先输入当前只读密码。',
+      requirePassword: true,
+      onConfirm: async (pswd?: string) => {
+        if (!(await verifyOwnerPassword(pswd))) {
+          setDialogPasswordError('密码错误，请重试');
+          return false;
+        }
+        setShowViewPasswordSection(true);
+        return true;
+      },
+    });
+  };
+
+  const handleConfirmViewPasswordChange = async () => {
+    if (blockedByLock()) return;
+    setMessage(null);
+    if (!viewPassword || !confirmViewPassword) {
+      setMessage({ text: '请填写只读密码与确认密码', type: 'error' });
+      return;
+    }
+    if (viewPassword !== confirmViewPassword) {
+      setMessage({ text: '两次输入的密码不一致', type: 'error' });
+      return;
+    }
+    if (viewPassword.length < 4) {
+      setMessage({ text: '密码长度不能少于 4 位', type: 'error' });
+      return;
+    }
+    try {
+      await changeViewPassword(viewPassword);
+      showToast('只读密码设置成功！', 'success');
+      setViewPassword('');
+      setConfirmViewPassword('');
+      setShowViewPasswordSection(false);
+    } catch {
+      setMessage({ text: '只读密码设置失败，请重试', type: 'error' });
+    }
+  };
+
+  const handleRemoveViewPassword = () => {
+    if (blockedByLock()) return;
+    setDialogPassword('');
+    setDialogPasswordError('');
+    setDialog({
+      show: true,
+      title: '取消只读密码',
+      message: '确认取消只读密码吗？取消后任何人打开此家谱都会直接进入只读浏览。',
+      requirePassword: true,
+      onConfirm: async (pswd?: string) => {
+        if (!(await verifyOwnerPassword(pswd))) {
+          setDialogPasswordError('密码错误，请重试');
+          return false;
+        }
+        try {
+          await changeViewPassword(null);
+          showToast('已取消只读密码', 'success');
+          setShowViewPasswordSection(false);
           return true;
         } catch {
           setDialogPasswordError('操作失败，请重试');
@@ -655,8 +753,8 @@ export default function SettingsPage() {
                       <div className="status-container encrypted">
                         <span className="status-icon">🔒</span>
                         <div className="status-text">
-                          <strong>已启用密码保护</strong>
-                          <p>当前家谱文件已被加密，下次打开时需要密码验证。</p>
+                          <strong>已启用编辑密码</strong>
+                          <p>网页端打开后为只读浏览，输入编辑密码才能编辑与保存。</p>
                         </div>
                         <div className="password-actions-row" style={{ marginLeft: 'auto', display: 'flex', gap: '8px', flexShrink: 0 }}>
                           <button
@@ -664,14 +762,14 @@ export default function SettingsPage() {
                             className="btn btn-sm btn-ghost"
                             onClick={handleStartChangePassword}
                           >
-                            修改加密密码
+                            修改编辑密码
                           </button>
                           <button
                             type="button"
                             className="btn btn-sm btn-ghost danger-text-hover"
                             onClick={handleRemovePassword}
                           >
-                            取消密码保护
+                            取消编辑密码
                           </button>
                         </div>
                       </div>
@@ -679,8 +777,8 @@ export default function SettingsPage() {
                       <div className="status-container clear">
                         <span className="status-icon">🔓</span>
                         <div className="status-text">
-                          <strong>未启用密码保护</strong>
-                          <p>当前家谱文件未设置密码，打开时无需进行身份验证。</p>
+                          <strong>未启用编辑密码</strong>
+                          <p>未设置编辑密码时，打开家谱即可直接编辑与保存。</p>
                         </div>
                         <button
                           type="button"
@@ -688,7 +786,7 @@ export default function SettingsPage() {
                           style={{ marginLeft: 'auto', flexShrink: 0 }}
                           onClick={() => setShowPasswordSection(true)}
                         >
-                          设置加密密码
+                          设置编辑密码
                         </button>
                       </div>
                     )}
@@ -699,7 +797,7 @@ export default function SettingsPage() {
                       <div className="password-inputs-row">
                         <div className="form-group">
                           <label className="form-label" htmlFor="newPassword">
-                            {project.meta.hasPassword ? '新密码' : '设置密码'}
+                            {project.meta.hasPassword ? '新编辑密码' : '设置编辑密码'}
                           </label>
                           <input
                             id="newPassword"
@@ -709,11 +807,11 @@ export default function SettingsPage() {
                             autoComplete="new-password"
                             spellCheck={false}
                             onChange={(e) => setNewPassword(e.target.value)}
-                            placeholder={project.meta.hasPassword ? '请输入新密码' : '请输入密码'}
+                            placeholder={project.meta.hasPassword ? '请输入新编辑密码' : '请输入编辑密码'}
                           />
                         </div>
                         <div className="form-group">
-                          <label className="form-label" htmlFor="confirmPassword">确认新密码</label>
+                          <label className="form-label" htmlFor="confirmPassword">确认新编辑密码</label>
                           <input
                             id="confirmPassword"
                             type="password"
@@ -722,7 +820,7 @@ export default function SettingsPage() {
                             autoComplete="new-password"
                             spellCheck={false}
                             onChange={(e) => setConfirmPassword(e.target.value)}
-                            placeholder="请再次输入新密码"
+                            placeholder="请再次输入新编辑密码"
                           />
                         </div>
                       </div>
@@ -743,6 +841,110 @@ export default function SettingsPage() {
                           type="button"
                           className="btn btn-bordered btn-sm btn-primary-outline"
                           onClick={handleConfirmPasswordChange}
+                        >
+                          确认修改
+                        </button>
+                        <span style={{ marginLeft: 'auto', fontSize: '13px', color: 'var(--color-warning, #c2752e)', lineHeight: 1.5 }}>
+                          ⚠️ 请牢记密码，否则无法恢复！
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 只读密码：可选，用于网页端打开家谱时的访问校验 */}
+                  <div className="password-status-bar" style={{ marginTop: '16px' }}>
+                    {project.meta.viewPasswordHash ? (
+                      <div className="status-container encrypted">
+                        <span className="status-icon">🔑</span>
+                        <div className="status-text">
+                          <strong>已设置只读密码</strong>
+                          <p>打开本家谱需要输入密码：只读密码仅可浏览，编辑密码可直接编辑。</p>
+                        </div>
+                        <div className="password-actions-row" style={{ marginLeft: 'auto', display: 'flex', gap: '8px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={handleStartChangeViewPassword}
+                          >
+                            修改只读密码
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost danger-text-hover"
+                            onClick={handleRemoveViewPassword}
+                          >
+                            取消只读密码
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="status-container clear">
+                        <span className="status-icon">👁️</span>
+                        <div className="status-text">
+                          <strong>未设置只读密码</strong>
+                          <p>任何人打开本家谱都会直接进入只读浏览（编辑仍需编辑密码）。</p>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          style={{ marginLeft: 'auto', flexShrink: 0 }}
+                          onClick={() => setShowViewPasswordSection(true)}
+                        >
+                          设置只读密码
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {showViewPasswordSection && (
+                    <div className="password-inputs-area" style={{ marginTop: '16px', padding: '16px', background: 'var(--color-bg-input)', borderRadius: 'var(--radius-md)' }}>
+                      <div className="password-inputs-row">
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="viewPassword">
+                            {project.meta.viewPasswordHash ? '新只读密码' : '设置只读密码'}
+                          </label>
+                          <input
+                            id="viewPassword"
+                            type="password"
+                            className="form-input"
+                            value={viewPassword}
+                            autoComplete="new-password"
+                            spellCheck={false}
+                            onChange={(e) => setViewPassword(e.target.value)}
+                            placeholder={project.meta.viewPasswordHash ? '请输入新只读密码' : '请输入只读密码'}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label" htmlFor="confirmViewPassword">确认新只读密码</label>
+                          <input
+                            id="confirmViewPassword"
+                            type="password"
+                            className="form-input"
+                            value={confirmViewPassword}
+                            autoComplete="new-password"
+                            spellCheck={false}
+                            onChange={(e) => setConfirmViewPassword(e.target.value)}
+                            placeholder="请再次输入新只读密码"
+                          />
+                        </div>
+                      </div>
+                      <div className="password-buttons-row">
+                        <button
+                          type="button"
+                          className="btn btn-bordered btn-sm"
+                          onClick={() => {
+                            setShowViewPasswordSection(false);
+                            setViewPassword('');
+                            setConfirmViewPassword('');
+                            setMessage(null);
+                          }}
+                        >
+                          取消修改
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-bordered btn-sm btn-primary-outline"
+                          onClick={handleConfirmViewPasswordChange}
                         >
                           确认修改
                         </button>

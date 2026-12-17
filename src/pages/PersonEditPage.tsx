@@ -1748,7 +1748,7 @@ export default function PersonEditPage() {
           <div style={{ fontSize: '2.4rem', marginBottom: '12px' }}>🔒</div>
           <div style={{ fontSize: '16px', fontWeight: 600, marginBottom: '8px' }}>只读浏览模式</div>
           <div style={{ fontSize: '13px', color: 'var(--color-text-tertiary)', marginBottom: 'var(--space-5)' }}>
-            该家谱设置了保护密码，需先解锁才能编辑。请点击页面顶部的
+            该家谱设置了编辑密码，需先解锁才能编辑。请点击页面顶部的
             <strong>「输入密码解锁编辑」</strong>，或返回详情页查看资料。
           </div>
           <div style={{ display: 'flex', gap: 'var(--space-3)', justifyContent: 'center' }}>

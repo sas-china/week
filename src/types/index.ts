@@ -176,7 +176,12 @@ export interface FamilyMeta {
   familyName: string;         // e.g. "莫氏-谱脉"
   surname: string;            // e.g. "莫"
   hasPassword: boolean;
-  passwordHash?: string;      // 密码安全哈希（加盐）
+  passwordHash?: string;      // 编辑密码安全哈希（加盐）
+  /**
+   * 只读密码安全哈希：网页端打开家谱时校验。
+   * 未设置时直接进入家谱树（只读浏览，编辑仍需编辑密码）。
+   */
+  viewPasswordHash?: string;
   createdAt: string;
   updatedAt: string;
   defaultPerspectiveId?: string;

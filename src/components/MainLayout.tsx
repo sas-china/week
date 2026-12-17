@@ -134,7 +134,7 @@ export default function MainLayout() {
   const handleExportBook = useCallback(
     async (style: BookLayoutStyle, options?: BookExportOptions) => {
       if (useFamilyStore.getState().webLocked) {
-        setToast({ text: '请先输入保护密码解锁登录后再使用家谱导出。', type: 'error' });
+        setToast({ text: '请先输入编辑密码解锁登录后再使用家谱导出。', type: 'error' });
         return 'cancelled' as const;
       }
       const label = BOOK_STYLE_INFO[style].label;
@@ -171,18 +171,29 @@ export default function MainLayout() {
     setUnlockErr('');
   };
 
-  // 输入软件中设置的「保护密码」解锁编辑（与桌面版加密密码同源：meta.passwordHash）
+  // 输入软件中设置的「编辑密码」解锁编辑（与桌面版加密密码同源：meta.passwordHash）
   const handleUnlock = async () => {
-    if (!project?.meta.passwordHash) return;
+    const editHash = project?.meta.passwordHash;
+    const viewHash = project?.meta.viewPasswordHash;
+    if (!editHash && !viewHash) return;
     if (!unlockPwd.trim()) {
-      setUnlockErr('请输入保护密码');
+      setUnlockErr('请输入密码');
       return;
     }
     setUnlocking(true);
     try {
       const hash = await sha256(unlockPwd.trim());
-      if (hash !== project.meta.passwordHash) {
+      const isEdit = !!editHash && hash === editHash;
+      const isView = !isEdit && !!viewHash && hash === viewHash;
+      if (!isEdit && !isView) {
         setUnlockErr('密码错误，请重试');
+        return;
+      }
+      if (!isEdit) {
+        // 只读密码只授予浏览权限，不能解锁编辑
+        setUnlockErr('');
+        closeUnlockDialog();
+        setToast({ text: '只读密码验证通过，当前仍为只读浏览模式。', type: 'info' });
         return;
       }
       setWebLocked(false);
@@ -191,7 +202,7 @@ export default function MainLayout() {
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
       setToast({ text: '已解锁，现在可以编辑，修改会自动保存（4 小时内刷新无需重新解锁）。', type: 'success' });
-      void recordAuditLog('解锁编辑', `输入保护密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
+      void recordAuditLog('解锁编辑', `输入编辑密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
         serverTarget,
         workspacePath: currentFilePath,
         familyName: project.meta.familyName,
@@ -227,7 +238,7 @@ export default function MainLayout() {
       }
       setLoggedOut(true);
       notify(
-        `${lockedByPassword ? '已退出登录并进入只读浏览模式，输入保护密码可重新解锁编辑' : '已退出登录'}；再次点击「返回首页」回到欢迎页`,
+        `${lockedByPassword ? '已退出登录并进入只读浏览模式，输入编辑密码可重新解锁编辑' : '已退出登录'}；再次点击「返回首页」回到欢迎页`,
         'info'
       );
     } finally {
@@ -293,7 +304,7 @@ export default function MainLayout() {
             title={
               exportLocked
                 ? webLocked
-                  ? '只读模式下暂不能使用家谱导出，请先输入保护密码解锁登录'
+                  ? '只读模式下暂不能使用家谱导出，请先输入编辑密码解锁登录'
                   : '已退出登录，暂不能使用家谱导出'
                 : undefined
             }
@@ -309,7 +320,7 @@ export default function MainLayout() {
             <button
               type="button"
               className="sidebar-nav-item nav-item-settings nav-item-locked"
-              title="只读模式下暂不能进入软件设置，请先输入保护密码解锁登录"
+              title="只读模式下暂不能进入软件设置，请先输入编辑密码解锁登录"
               onClick={openUnlockDialog}
             >
               <span className="nav-icon">⚙️</span>
@@ -389,11 +400,15 @@ export default function MainLayout() {
           <div className="web-lock-banner">
             <span className="web-lock-banner-icon">🔒</span>
             <div className="web-lock-banner-text">
-              只读浏览模式：该家谱设置了保护密码，输入密码后才能编辑与保存
+              只读浏览模式：{project?.meta.passwordHash
+                ? '该家谱设置了编辑密码，输入编辑密码后才能编辑与保存'
+                : '当前为只读浏览，可查看家谱但不能修改保存'}
             </div>
-            <button className="btn btn-primary btn-sm" onClick={openUnlockDialog}>
-              输入密码解锁编辑
-            </button>
+            {project?.meta.passwordHash && (
+              <button className="btn btn-primary btn-sm" onClick={openUnlockDialog}>
+                输入密码解锁编辑
+              </button>
+            )}
           </div>
         )}
         <Outlet />
@@ -481,7 +496,7 @@ export default function MainLayout() {
             </div>
             <div className="custom-dialog-message" style={{ textAlign: 'left' }}>
               <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                请输入软件「设置」中为该家谱设置的<strong>保护密码</strong>（与加密密码相同）：
+                请输入软件「设置」中为该家谱设置的<strong>编辑密码</strong>（与加密密码相同）；只读密码只能浏览，不能解锁编辑：
               </p>
               <input
                 type="password"
@@ -495,7 +510,7 @@ export default function MainLayout() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleUnlock();
                 }}
-                placeholder="保护密码"
+                placeholder="编辑密码"
               />
               {unlockErr && (
                 <div style={{ marginTop: '8px', fontSize: '12.5px', color: 'var(--color-danger, #ef4444)' }}>

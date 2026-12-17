@@ -2858,9 +2858,11 @@ function TreePageContent() {
             <div className="tree-empty-desc">
               添加第一个人员，开始构建你的家谱树
             </div>
-            <button className="btn btn-primary" onClick={() => navigate('/person/new/edit')}>
-              ＋ 添加第一个人员
-            </button>
+            {!webLocked && (
+              <button className="btn btn-primary" onClick={() => navigate('/person/new/edit')}>
+                ＋ 添加第一个人员
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -2884,9 +2886,11 @@ function TreePageContent() {
           )}
         </div>
         <div className="tree-toolbar-right">
-          <button className="btn btn-sm btn-secondary" onClick={() => navigate('/person/new/edit')}>
-            添加人员
-          </button>
+          {!webLocked && (
+            <button className="btn btn-sm btn-secondary" onClick={() => navigate('/person/new/edit')}>
+              添加人员
+            </button>
+          )}
           <button
             className="btn btn-sm btn-secondary perspective-switch-btn"
             onClick={() => {
