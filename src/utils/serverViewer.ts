@@ -12,7 +12,7 @@
 
 import type { FamilyProject, Person } from '../types';
 import { yrjDecryptGcm } from './yrjCrypto';
-import { sha256, hasWebUnlock, webUnlockScope } from './index';
+import { sha256, hasWebUnlock, hasWebViewUnlock, webUnlockScope } from './index';
 
 const DATA_BASE = '/data/';
 const MAGIC = [0x59, 0x49, 0x52, 0x41, 0x4e, 0x4a, 0x49, 0x00]; // "YIRANJI\0"
@@ -349,11 +349,14 @@ async function resolveUnlockMode(
 ): Promise<ServerUnlockMode> {
   const viewHash = project.meta.viewPasswordHash;
   const editHash = project.meta.hasPassword ? project.meta.passwordHash : undefined;
+  const scope = webUnlockScope(project.meta.familyName, serverName);
+  // 本地已用编辑密码解锁：直接获得编辑权限
+  if (hasWebUnlock(scope)) return 'edit';
   if (!viewHash) {
     return editHash ? 'view' : 'edit';
   }
-  // 已用编辑密码解锁过的档案在保活期内无需重复输入
-  if (hasWebUnlock(webUnlockScope(project.meta.familyName, serverName))) return 'edit';
+  // 本地已记住只读密码（最长保活）：直接只读浏览
+  if (hasWebViewUnlock(scope)) return 'view';
   if (!password) throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
   const inputHash = await sha256(password);
   if (inputHash === viewHash) return 'view';

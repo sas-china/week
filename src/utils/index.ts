@@ -163,13 +163,16 @@ export async function sha256(message: string): Promise<string> {
   return sha256Fallback(msgBuffer);
 }
 
-// ==================== 网页版解锁状态（保活 4 小时） ====================
+// ==================== 网页版解锁状态（本地保活） ====================
 
 const WEB_UNLOCK_KEY_PREFIX = 'yrj_web_unlock_';
-/** 解锁状态有效期：4 小时 */
+const WEB_VIEW_UNLOCK_KEY_PREFIX = 'yrj_web_view_unlock_';
+/** 编辑解锁状态有效期：4 小时 */
 const WEB_UNLOCK_TTL_MS = 4 * 60 * 60 * 1000;
+/** 只读密码本地保活：最长有效期（输入过一次后长期免重复输入） */
+const WEB_VIEW_UNLOCK_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 
-/** 记录网页版编辑解锁状态（解锁后 4 小时内刷新页面无需重输密码） */
+/** 记录网页版编辑解锁状态 */
 export function grantWebUnlock(scope: string): void {
   try {
     localStorage.setItem(WEB_UNLOCK_KEY_PREFIX + scope, String(Date.now() + WEB_UNLOCK_TTL_MS));
@@ -178,7 +181,16 @@ export function grantWebUnlock(scope: string): void {
   }
 }
 
-/** 清除解锁状态（退出登录时调用，再次打开需重新输入保护密码） */
+/** 记录网页版只读密码状态：本地最长保活 */
+export function grantWebViewUnlock(scope: string): void {
+  try {
+    localStorage.setItem(WEB_VIEW_UNLOCK_KEY_PREFIX + scope, String(Date.now() + WEB_VIEW_UNLOCK_TTL_MS));
+  } catch {
+    // 存储不可用时忽略
+  }
+}
+
+/** 清除编辑解锁状态（退出登录时调用） */
 export function revokeWebUnlock(scope: string): void {
   try {
     localStorage.removeItem(WEB_UNLOCK_KEY_PREFIX + scope);
@@ -190,10 +202,21 @@ export function revokeWebUnlock(scope: string): void {
 /** 退出登录后跳回首页时跳过「自动加载最新家谱」的一次性标记 */
 export const SKIP_AUTO_OPEN_KEY = 'yrj_skip_auto_open_once';
 
-/** 当前范围是否处于有效解锁期内 */
+/** 当前范围是否处于有效编辑解锁期内 */
 export function hasWebUnlock(scope: string): boolean {
   try {
     const raw = localStorage.getItem(WEB_UNLOCK_KEY_PREFIX + scope);
+    if (!raw) return false;
+    return Date.now() < Number(raw);
+  } catch {
+    return false;
+  }
+}
+
+/** 当前范围是否已记住只读密码（本地最长保活） */
+export function hasWebViewUnlock(scope: string): boolean {
+  try {
+    const raw = localStorage.getItem(WEB_VIEW_UNLOCK_KEY_PREFIX + scope);
     if (!raw) return false;
     return Date.now() < Number(raw);
   } catch {

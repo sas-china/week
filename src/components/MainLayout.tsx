@@ -2,7 +2,7 @@ import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFamilyStore } from '../store/familyStore';
 import { isTauri, openUrl } from '../utils/tauri';
-import { sha256, grantWebUnlock, webUnlockScope, revokeWebUnlock, SKIP_AUTO_OPEN_KEY } from '../utils';
+import { sha256, grantWebUnlock, grantWebViewUnlock, webUnlockScope, revokeWebUnlock, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { recordAuditLog } from '../utils/auditLog';
 import { formatCleanupBytes } from '../utils/mediaCleanup';
 import { useMediaCleanupStore } from '../store/mediaCleanupStore';
@@ -191,6 +191,7 @@ export default function MainLayout() {
       }
       if (!isEdit) {
         // 只读密码只授予浏览权限，不能解锁编辑
+        grantWebViewUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
         setUnlockErr('');
         closeUnlockDialog();
         setToast({ text: '只读密码验证通过，当前仍为只读浏览模式。', type: 'info' });
@@ -198,10 +199,10 @@ export default function MainLayout() {
       }
       setWebLocked(false);
       setLoggedOut(false);
-      // 解锁状态保活 4 小时：期间刷新页面无需重新输入密码
+      // 记录编辑解锁状态
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
-      setToast({ text: '已解锁，现在可以编辑，修改会自动保存（4 小时内刷新无需重新解锁）。', type: 'success' });
+      setToast({ text: '已解锁，现在可以编辑，修改会自动保存。', type: 'success' });
       void recordAuditLog('解锁编辑', `输入编辑密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
         serverTarget,
         workspacePath: currentFilePath,

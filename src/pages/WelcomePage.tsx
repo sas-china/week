@@ -15,7 +15,7 @@ import { recordAuditLog } from '../utils/auditLog';
 import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjFileToServer, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode } from '../utils/serverViewer';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
-import { grantWebUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
+import { grantWebUnlock, grantWebViewUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { beginProjectLoad, endProjectLoad } from '../store/projectLoadingStore';
 import type { FamilyProject } from '../types';
 import './WelcomePage.css';
@@ -23,15 +23,22 @@ import './WelcomePage.css';
 /**
  * 网页版只读锁：档案设置了编辑密码时，网页默认只读。
  * 打开时已取得编辑权限（输入编辑密码）则视为已解锁；
- * 此前解锁过的档案在 4 小时内刷新页面保持解锁状态。
+ * 只读密码在本机长期记住，之后打开同一档案无需重复输入。
  */
 function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode) {
   const store = useFamilyStore.getState();
   const scope = webUnlockScope(project.meta?.familyName, store.serverTarget?.name);
   const hasEditPassword = !!project.meta?.hasPassword && !!project.meta?.passwordHash;
-  if (!isTauri() && unlock === 'edit' && hasEditPassword) {
-    // 打开即取得编辑权限，记录解锁状态供刷新后保活
-    grantWebUnlock(scope);
+  const hasViewPassword = !!project.meta?.viewPasswordHash;
+  if (!isTauri()) {
+    if (unlock === 'edit' && hasEditPassword) {
+      // 打开即取得编辑权限，记录解锁状态供刷新后保活
+      grantWebUnlock(scope);
+    }
+    if (unlock === 'view' && hasViewPassword) {
+      // 只读密码本地最长保活，之后打开无需重复输入
+      grantWebViewUnlock(scope);
+    }
   }
   const locked =
     !isTauri() &&
