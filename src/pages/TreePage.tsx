@@ -54,6 +54,10 @@ const ENTRY_OVERVIEW_HOLD_MS = 520;   // 全局视图的停留时长
 const ENTRY_FOCUS_DURATION_MS = 850;  // 聚焦到主视角人物的过渡时长
 const ENTRY_FOCUS_ZOOM = 1.2;         // 聚焦目标缩放（1.0 即 1:1，大于 1 会更放大）
 const ENTRY_FOCUS_MAX_ZOOM = 1.2;     // 聚焦缩放的硬上限（绝对值还受 ReactFlow 的 maxZoom=2 约束）
+// 手机端聚焦缩放：窄屏上 1.2 会把主视角周围裁切过多，取较小值聚焦到成员同时保留上下文。
+// 之前为规避"放大溢出"曾把手机端聚焦整个移除（只显示全树），但溢出的真因是输入框字号触发
+// iOS Safari 整页放大（见 #1 / #2），字号修复后可用此缩放安全恢复聚焦。
+const MOBILE_FOCUS_ZOOM = 0.9;
 
 // ==================== 视口位置记忆 ====================
 // 规则：本次运行（打开软件）内，每个家谱项目"第一次"进入家谱树时，自动定位到主视角；
@@ -2468,8 +2472,9 @@ function TreePageContent() {
     buildGraph();
   }, [buildGraph]);
 
-  // 手机端切换主视角：等 buildGraph 按新主视角重建完节点后再适应整棵树，
-  // 避免在弹层关闭、布局重算的竞态里用不稳定的尺寸计算缩放
+  // 手机端切换主视角：等 buildGraph 按新主视角重建完节点后再聚焦到该成员，
+  // 避免在弹层关闭、布局重算的竞态里用不稳定的尺寸计算缩放。
+  // 使用窄屏专用缩放 MOBILE_FOCUS_ZOOM，既聚焦到成员又不会像桌面 1.2 那样裁切过多。
   useEffect(() => {
     const pendingId = pendingMobileFitRef.current;
     if (!pendingId) return;
@@ -2477,8 +2482,12 @@ function TreePageContent() {
     if (!target || !(target.data as { isPerspective?: boolean } | undefined)?.isPerspective) return;
     pendingMobileFitRef.current = null;
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
-  }, [nodes, fitView]);
+    // nodeOrigin 为 [0.5, 0.5]，节点坐标即其中心，直接居中即可
+    setCenter(target.position.x, target.position.y, {
+      zoom: MOBILE_FOCUS_ZOOM,
+      duration: reduceMotion ? 0 : 600,
+    });
+  }, [nodes, setCenter]);
 
   // 进入家谱树时的视口初始化（每个项目在本项目运行期间只自动定位一次）：
   // - 本次运行内首次进入该项目：播放"全景 → 聚焦主视角"的开场
@@ -2509,21 +2518,17 @@ function TreePageContent() {
           canPersistViewportRef.current = true;
           return;
         }
-        // 没有历史视口（如旧版本升级上来的用户）：手机端适应整棵树，桌面端直接落到主视角
-        if (compactViewport) {
-          fitView({ padding: 0.08, maxZoom: 1 });
-          canPersistViewportRef.current = true;
-          return;
-        }
+        // 没有历史视口（如旧版本升级上来的用户）：直接落到主视角；
+        // 手机端用窄屏专用缩放 MOBILE_FOCUS_ZOOM，避免照搬桌面 1.2 造成裁切
         const focusNode = getNodes().find((n) => n.id === perspectiveId);
         if (focusNode) {
           // nodeOrigin 为 [0.5, 0.5]，节点坐标即其中心，直接居中即可
           setCenter(focusNode.position.x, focusNode.position.y, {
-            zoom: ENTRY_FOCUS_ZOOM,
+            zoom: compactViewport ? MOBILE_FOCUS_ZOOM : ENTRY_FOCUS_ZOOM,
             duration: 0,
           });
         } else {
-          fitView({ padding: 0.3 });
+          fitView({ padding: compactViewport ? 0.08 : 0.3, maxZoom: 1 });
         }
         canPersistViewportRef.current = true;
         return;
@@ -2532,12 +2537,8 @@ function TreePageContent() {
       // ====== 本次运行首次进入：第一幕整棵树全局视图 → 第二幕聚焦主视角 ======
       autoFocusedProjectIds.add(projectKey);
       canPersistViewportRef.current = true;
-      // 手机屏幕较窄，开场直接适应整棵树，避免聚焦放大后画面被裁切
-      if (compactViewport) {
-        fitView({ padding: 0.08, maxZoom: 1 });
-        return;
-      }
-      fitView({ padding: 0.3 });
+      // 第一幕：整棵树全局视图。手机端收紧一点 padding，但仍保留全景作为过渡
+      fitView({ padding: compactViewport ? 0.08 : 0.3, maxZoom: 1 });
 
       // 再等一帧，等视口变更落到 DOM 后再读实际缩放值
       requestAnimationFrame(() => {
@@ -2545,9 +2546,12 @@ function TreePageContent() {
         // 找不到主视角人物时保持全景，不做第二幕
         if (!focusNode) return;
 
-        // 目标缩放：默认落到 ENTRY_FOCUS_ZOOM；整棵树本来就很大时按比例收一点，避免跳得过猛
+        // 目标缩放：手机端用窄屏专用缩放，避免照搬桌面 1.2 造成裁切；
+        // 桌面端默认落到 ENTRY_FOCUS_ZOOM，整棵树本来就很大时按比例收一点，避免跳得过猛
         const fitZoom = getViewport().zoom;
-        const targetZoom = Math.min(ENTRY_FOCUS_MAX_ZOOM, Math.max(ENTRY_FOCUS_ZOOM, fitZoom * 1.5));
+        const targetZoom = compactViewport
+          ? MOBILE_FOCUS_ZOOM
+          : Math.min(ENTRY_FOCUS_MAX_ZOOM, Math.max(ENTRY_FOCUS_ZOOM, fitZoom * 1.5));
 
         entryFocusTimerRef.current = window.setTimeout(() => {
           entryFocusTimerRef.current = null;
@@ -2694,21 +2698,18 @@ function TreePageContent() {
   );
 
   const focusPerspective = useCallback(() => {
-    // 手机端定位主视角同样不放大裁切，保持整棵树完整可见
-    if (window.matchMedia('(max-width: 768px)').matches) {
-      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      fitView({ padding: 0.08, maxZoom: 1, duration: reduceMotion ? 0 : 300 });
-      return;
-    }
+    const compactViewport = window.matchMedia('(max-width: 768px)').matches;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const perspectiveId = project?.meta.defaultPerspectiveId;
     const focusNode = getNodes().find((n) => n.id === perspectiveId);
     if (focusNode) {
+      // 手机端用窄屏专用缩放聚焦到主视角，而非只显示整棵树
       setCenter(focusNode.position.x, focusNode.position.y, {
-        zoom: ENTRY_FOCUS_ZOOM,
-        duration: 600,
+        zoom: compactViewport ? MOBILE_FOCUS_ZOOM : ENTRY_FOCUS_ZOOM,
+        duration: reduceMotion ? 0 : 600,
       });
     } else {
-      fitView({ padding: 0.3 });
+      fitView({ padding: compactViewport ? 0.08 : 0.3, maxZoom: 1 });
     }
   }, [project?.meta.defaultPerspectiveId, getNodes, setCenter, fitView]);
 
