@@ -843,6 +843,85 @@ async function packProjectForSave(
 }
 
 /**
+ * 网页版「导出 YRJ 档案」前整理工程与附件：
+ *  - 工程内媒体路径统一改写为 `/media/<相对路径>`（与桌面版导出包结构一致）；
+ *  - 取回工程实际引用的附件字节（服务器 /data URL、解包后的 blob:、内嵌 data:），
+ *    key 为 media/ 之后的相对路径；服务器 media/ 下未被引用的残留文件不打包。
+ */
+export async function packProjectMediaForYrjExport(
+  project: FamilyProject,
+  onProgress?: (done: number, total: number) => void
+): Promise<{ packed: FamilyProject; media: Map<string, Uint8Array> }> {
+  const packed = JSON.parse(JSON.stringify(project)) as FamilyProject;
+  const media = new Map<string, Uint8Array>();
+
+  const fields: Array<{ get: () => string | undefined; set: (v: string | undefined) => void }> = [];
+  Object.values(packed.persons || {}).forEach((person: Person) => {
+    fields.push({ get: () => person.avatar, set: (v) => { person.avatar = v; } });
+    fields.push({ get: () => person.avatarRect, set: (v) => { person.avatarRect = v; } });
+    (person.photos || []).forEach((photo) => {
+      fields.push({ get: () => photo.path, set: (v) => { photo.path = v as string; } });
+    });
+    (person.audioFiles || []).forEach((audio) => {
+      fields.push({ get: () => audio.path, set: (v) => { audio.path = v as string; } });
+    });
+    (person.videoFiles || []).forEach((video) => {
+      fields.push({ get: () => video.path, set: (v) => { video.path = v as string; } });
+      fields.push({ get: () => video.thumbnail, set: (v) => { video.thumbnail = v; } });
+    });
+  });
+
+  const fetchers = new Map<string, () => Promise<Uint8Array>>();
+  const dataUrlRel = new Map<string, string>();
+  for (const field of fields) {
+    const value = field.get();
+    if (!value) continue;
+    if (value.startsWith('data:')) {
+      let rel = dataUrlRel.get(value);
+      if (!rel) {
+        const { relPath, bytes } = dataUrlToMediaFile(value);
+        rel = relPath;
+        dataUrlRel.set(value, rel);
+        media.set(rel, bytes);
+      }
+      field.set(`/media/${rel}`);
+      continue;
+    }
+    if (value.startsWith('blob:')) {
+      const ref = mediaRefs.get(value);
+      if (!ref) continue;
+      if (!fetchers.has(ref.relPath) && !media.has(ref.relPath)) {
+        fetchers.set(ref.relPath, async () => new Uint8Array(await (await fetch(value)).arrayBuffer()));
+      }
+      field.set(`/media/${ref.relPath}`);
+      continue;
+    }
+    if (value.startsWith('/data/') && value.includes('/media/')) {
+      const rel = mediaRefs.get(value)?.relPath || extractMediaRel(value);
+      if (!rel) continue;
+      if (!fetchers.has(rel) && !media.has(rel)) {
+        fetchers.set(rel, async () => {
+          const res = await fetch(value, { cache: 'no-store' });
+          if (!res.ok) throw new Error(`读取附件失败（HTTP ${res.status}）：${rel}`);
+          return new Uint8Array(await res.arrayBuffer());
+        });
+      }
+      field.set(`/media/${rel}`);
+    }
+  }
+
+  let done = 0;
+  const total = fetchers.size;
+  onProgress?.(0, total);
+  for (const [rel, load] of fetchers) {
+    media.set(rel, await load());
+    done += 1;
+    onProgress?.(done, total);
+  }
+  return { packed, media };
+}
+
+/**
  * 保存前把服务器上当前的 project.yrp 留存为历史版本，并按时间桶清理多余快照。
  * 档案要求加密时留存副本也必须是密文：正常情况服务器上的旧文件本来就是密文，
  * 原样留存即可；只有「旧文件还是明文、而档案已启用只读密码」这个转换窗口

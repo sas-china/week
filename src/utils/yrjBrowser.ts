@@ -116,14 +116,17 @@ function triggerDownload(blob: Blob, fileName: string): void {
 
 /**
  * 浏览器环境「另存为 YRJ」：直接下载单文件档案。
+ * mediaFiles 为被引用附件的字节表（key 为 media/ 之后的相对路径），
+ * 由 packProjectMediaForYrjExport 整理好一并传入。
  * 返回 'saved'，保持与桌面版保存对话框相同的返回语义。
  */
 export async function exportYrjInBrowser(
   project: FamilyProject,
   fileName: string,
-  password?: string
+  password?: string,
+  mediaFiles?: Map<string, Uint8Array>
 ): Promise<'saved' | 'cancelled'> {
-  const bytes = await buildYrjBytes(project, password);
+  const bytes = await buildYrjBytes(project, password, mediaFiles);
   const blob = new Blob([bytes as unknown as BlobPart], { type: 'application/octet-stream' });
   triggerDownload(blob, fileName);
   return 'saved';

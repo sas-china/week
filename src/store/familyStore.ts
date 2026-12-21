@@ -903,11 +903,22 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     // 另存为文件名，默认用家谱名
     const defaultName = `${project.meta.familyName}.yrj`;
 
-    // 网页版：没有文件系统，直接下载与原版同格式的 .yrj 单文件
+    // 网页版：没有文件系统，直接下载与原版同格式的 .yrj 单文件（含被引用的照片/音频/视频附件）
     if (!isTauri()) {
       try {
+        onProgress?.('正在收集照片、视频等附件…', defaultName);
+        const { packProjectMediaForYrjExport } = await import('../utils/serverViewer');
+        const { packed, media } = await packProjectMediaForYrjExport(updated, (done, total) => {
+          if (total > 0) onProgress?.(`正在读取附件 ${done}/${total}…`, defaultName);
+        });
         const { exportYrjInBrowser } = await import('../utils/yrjBrowser');
-        await exportYrjInBrowser(updated, defaultName, projectPassword || undefined);
+        onProgress?.(
+          media.size > 0
+            ? projectPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…'
+            : projectPassword ? '正在压缩并加密档案…' : '正在压缩并打包档案…',
+          defaultName
+        );
+        await exportYrjInBrowser(packed, defaultName, projectPassword || undefined, media);
         set({ project: updated, isDirty: false });
         writeAudit(
           get,
