@@ -175,7 +175,7 @@ export async function sealBytes(
 /** 解开密封结果，并说明是靠口令还是靠恢复代码解开的 */
 export interface SealedOpenResult {
   bytes: Uint8Array<ArrayBuffer>;
-  /** true = 用恢复代码解开的（只能浏览，不能当作口令用于后续加密） */
+  /** true = 用恢复代码解开的（只用于验证身份/重置密码，不能当作口令用于后续加密） */
   viaRecovery: boolean;
   /** 实际解开文件的那把秘密（口令或恢复代码） */
   usedSecret?: string;

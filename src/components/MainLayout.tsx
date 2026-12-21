@@ -14,10 +14,16 @@ import { waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
 import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
 import DataMigrationDialog from './DataMigrationDialog';
+import RecoveryResetModal from './RecoveryResetModal';
+import RecoveryAfterUseModal from './RecoveryAfterUseModal';
+import { verifyArchiveRecoveryCode, archiveHasRecovery } from '../utils/serverViewer';
+import { normalizeRecoveryCode } from '../utils/archiveCrypto';
 import './MainLayout.css';
 
 /** 问题反馈表单地址 */
 const FEEDBACK_URL = 'https://docs.qq.com/form/page/DRHJ3bmd6Q3RqaENT';
+/** 连续输错这么多次密码后，解锁弹窗才提供「用恢复代码重置密码」 */
+const RECOVERY_UNLOCK_AFTER = 3;
 
 export default function MainLayout() {
   const {
@@ -43,6 +49,13 @@ export default function MainLayout() {
   const [unlockPwd, setUnlockPwd] = useState('');
   const [unlockErr, setUnlockErr] = useState('');
   const [unlocking, setUnlocking] = useState(false);
+  // 解锁方式：密码，或连续输错多次后改用恢复代码重置密码
+  const [unlockMode, setUnlockMode] = useState<'password' | 'recovery'>('password');
+  const [unlockAttempts, setUnlockAttempts] = useState(0);
+  const [hasRecoveryChannel, setHasRecoveryChannel] = useState(false);
+  // 用恢复代码验证通过后：先重置密码，再问保留原代码继续用还是换发新代码
+  const [recoveryReset, setRecoveryReset] = useState<{ code: string } | null>(null);
+  const [recoveryAfterUse, setRecoveryAfterUse] = useState<{ code: string } | null>(null);
 
   // 家谱导出弹窗与结果通知（toast）
   const [saveAsOpen, setSaveAsOpen] = useState(false);
@@ -70,7 +83,17 @@ export default function MainLayout() {
     }
     setUnlockPwd('');
     setUnlockErr('');
+    setUnlockMode('password');
+    setUnlockAttempts(0);
+    setHasRecoveryChannel(false);
     setUnlockOpen(true);
+    const target = useFamilyStore.getState().serverTarget;
+    if (!isTauri() && target?.kind === 'dir' && target.name) {
+      const name = target.name;
+      void archiveHasRecovery(name).then((flag) => {
+        if (flag) setHasRecoveryChannel(true);
+      });
+    }
   }, []);
 
   // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
@@ -179,20 +202,47 @@ export default function MainLayout() {
     setUnlockOpen(false);
     setUnlockPwd('');
     setUnlockErr('');
+    setUnlockMode('password');
+    setUnlockAttempts(0);
   };
 
-  // 输入软件中设置的「编辑密码」解锁编辑（与桌面版加密密码同源：meta.passwordHash）
+  // 输入密码解锁编辑（编辑密码同源 meta.passwordHash）；连续输错多次可改用恢复代码重置密码
   const handleUnlock = async () => {
     if (useFamilyStore.getState().historyPreview) {
       closeUnlockDialog();
       setToast({ text: '历史版本预览模式下仅可只读浏览，请先恢复该版本或退出预览。', type: 'info' });
       return;
     }
+    if (unlocking) return;
     const editHash = project?.meta.passwordHash;
     const viewHash = project?.meta.viewPasswordHash;
     if (!editHash && !viewHash) return;
     if (!unlockPwd.trim()) {
-      setUnlockErr('请输入密码');
+      setUnlockErr(unlockMode === 'recovery' ? '请输入恢复代码' : '请输入密码');
+      return;
+    }
+    if (unlockMode === 'recovery') {
+      setUnlocking(true);
+      try {
+        const target = useFamilyStore.getState().serverTarget;
+        const code = unlockPwd.trim();
+        const ok =
+          !isTauri() && target?.kind === 'dir' && target.name
+            ? await verifyArchiveRecoveryCode(target.name, code)
+            : false;
+        if (!ok) {
+          setUnlockErr('恢复代码不正确，请重新输入');
+          return;
+        }
+        setRecoveryReset({ code: normalizeRecoveryCode(code) });
+        setUnlockErr('');
+        setUnlockPwd('');
+        setUnlockOpen(false);
+      } catch (e: any) {
+        setUnlockErr(`验证恢复代码失败：${e?.message || e}`);
+      } finally {
+        setUnlocking(false);
+      }
       return;
     }
     setUnlocking(true);
@@ -201,10 +251,27 @@ export default function MainLayout() {
       const isEdit = !!editHash && hash === editHash;
       const isView = !isEdit && !!viewHash && hash === viewHash;
       if (!isEdit && !isView) {
-        setUnlockErr('密码错误，请重试');
+        const attempts = unlockAttempts + 1;
+        setUnlockAttempts(attempts);
+        if (attempts >= RECOVERY_UNLOCK_AFTER) {
+          const target = useFamilyStore.getState().serverTarget;
+          const canRecover =
+            !isTauri() && target?.kind === 'dir' && !!target.name
+              ? await archiveHasRecovery(target.name)
+              : false;
+          if (canRecover) {
+            setHasRecoveryChannel(true);
+            setUnlockMode('recovery');
+            setUnlockPwd('');
+            setUnlockErr('密码已多次输错。如果忘记了密码，请输入当初保存的恢复代码来重置只读密码和编辑密码。');
+            return;
+          }
+        }
+        setUnlockErr(`密码错误，请重试（已错 ${attempts} 次）`);
         return;
       }
-      if (!isEdit) {
+      const hasEditPassword = !!project?.meta.hasPassword && !!editHash;
+      if (isView && hasEditPassword) {
         // 只读密码只授予浏览权限，不能解锁编辑
         grantWebViewUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
         setUnlockErr('');
@@ -212,10 +279,11 @@ export default function MainLayout() {
         setToast({ text: '只读密码验证通过，当前仍为只读浏览模式。', type: 'info' });
         return;
       }
+      // 编辑密码；或未设置编辑密码时只读密码就是唯一钥匙，输入即可编辑
       setWebLocked(false);
       setLoggedOut(false);
-      // 记录编辑解锁状态
       grantWebUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
+      if (isView && !hasEditPassword) grantWebViewUnlock(webUnlockScope(project.meta.familyName, serverTarget?.name));
       closeUnlockDialog();
       setToast({ text: '已解锁，现在可以编辑，修改会自动保存。', type: 'success' });
       void recordAuditLog('解锁编辑', `输入编辑密码解锁家谱「${project.meta.familyName}」的编辑权限`, {
@@ -305,8 +373,8 @@ export default function MainLayout() {
       if (!isTauri() && hasEditPassword) {
         grantWebUnlock(webUnlockScope(restored.meta.familyName, preview.dirName));
       }
-      const locked = !isTauri() && !hasEditPassword && !!restored.meta.viewPasswordHash;
-      completeHistoryRestore(restored, preview.dirName, locked);
+      // 只设了只读密码没有编辑密码时，只读密码就是唯一钥匙，恢复后直接可编辑
+      completeHistoryRestore(restored, preview.dirName, false);
       setConfirmRestoreOpen(false);
       const versionTime = new Date(preview.ts).toLocaleString();
       void recordAuditLog(
@@ -318,12 +386,7 @@ export default function MainLayout() {
           requireEncryption: !!restored.meta.viewPasswordHash,
         }
       );
-      notify(
-        locked
-          ? `已恢复到「${preview.slotLabel}」版本（${versionTime}），当前为只读浏览。`
-          : `已恢复到「${preview.slotLabel}」版本（${versionTime}），修改会自动保存。`,
-        'success'
-      );
+      notify(`已恢复到「${preview.slotLabel}」版本（${versionTime}），修改会自动保存。`, 'success');
     } catch (e: any) {
       setConfirmRestoreOpen(false);
       notify(`恢复历史版本失败：${e?.message || e}`, 'error');
@@ -493,7 +556,7 @@ export default function MainLayout() {
                 ? '该家谱设置了编辑密码，输入编辑密码后才能编辑与保存'
                 : '当前为只读浏览，可查看家谱但不能修改保存'}
             </div>
-            {project?.meta.passwordHash && (
+            {(project?.meta.passwordHash || project?.meta.viewPasswordHash) && (
               <button className="btn btn-primary btn-sm" onClick={openUnlockDialog}>
                 输入密码解锁编辑
               </button>
@@ -629,42 +692,108 @@ export default function MainLayout() {
           <div className="custom-dialog-box animate-scale-in" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '380px' }}>
             <div className="custom-dialog-header">
               <span className="custom-dialog-icon">🔒</span>
-              <span className="custom-dialog-title">解锁编辑</span>
+              <span className="custom-dialog-title">{unlockMode === 'recovery' ? '用恢复代码重置密码' : '解锁编辑'}</span>
             </div>
             <div className="custom-dialog-message" style={{ textAlign: 'left' }}>
-              <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                请输入软件「设置」中为该家谱设置的<strong>编辑密码</strong>（与加密密码相同）；只读密码只能浏览，不能解锁编辑：
-              </p>
+              {unlockMode === 'recovery' ? (
+                <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  请输入设置只读密码时保存的<strong>恢复代码</strong>。验证通过后可以重新设置只读密码和编辑密码，并选择保留或更新这把恢复代码：
+                </p>
+              ) : (
+                <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                  请输入软件「设置」中为该家谱设置的<strong>编辑密码</strong>（与加密密码相同）；只读密码只能浏览，不能解锁编辑：
+                </p>
+              )}
               <input
-                type="password"
+                type={unlockMode === 'recovery' ? 'text' : 'password'}
                 className="form-input"
                 autoFocus
+                spellCheck={false}
                 value={unlockPwd}
                 onChange={(e) => {
                   setUnlockPwd(e.target.value);
                   setUnlockErr('');
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleUnlock();
+                  if (e.key === 'Enter') void handleUnlock();
                 }}
-                placeholder="编辑密码"
+                placeholder={unlockMode === 'recovery' ? 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX' : '编辑密码'}
               />
               {unlockErr && (
                 <div style={{ marginTop: '8px', fontSize: '12.5px', color: 'var(--color-danger, #ef4444)' }}>
                   {unlockErr}
                 </div>
               )}
+              {unlockMode === 'recovery' ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  style={{ marginTop: '8px' }}
+                  onClick={() => {
+                    setUnlockMode('password');
+                    setUnlockPwd('');
+                    setUnlockErr('');
+                  }}
+                >
+                  改用密码解锁
+                </button>
+              ) : (
+                hasRecoveryChannel &&
+                unlockAttempts >= RECOVERY_UNLOCK_AFTER && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    style={{ marginTop: '8px' }}
+                    onClick={() => {
+                      setUnlockMode('recovery');
+                      setUnlockPwd('');
+                      setUnlockErr('');
+                    }}
+                  >
+                    忘记密码？用恢复代码重置
+                  </button>
+                )
+              )}
             </div>
             <div className="custom-dialog-buttons">
               <button type="button" className="btn btn-secondary btn-sm" onClick={closeUnlockDialog}>
                 取消
               </button>
-              <button type="button" className="btn btn-primary btn-sm" disabled={unlocking} onClick={handleUnlock}>
-                {unlocking ? '验证中…' : '解锁'}
+              <button type="button" className="btn btn-primary btn-sm" disabled={unlocking} onClick={() => void handleUnlock()}>
+                {unlocking ? '验证中…' : unlockMode === 'recovery' ? '验证恢复代码' : '解锁'}
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* 恢复代码验证通过：先重置只读密码与编辑密码 */}
+      {recoveryReset && (
+        <RecoveryResetModal
+          code={recoveryReset.code}
+          title={project?.meta.familyName || familyName}
+          hasViewPassword={!!project?.meta.viewPasswordHash}
+          hasEditPassword={!!project?.meta.hasPassword && !!project?.meta.passwordHash}
+          onCancel={() => setRecoveryReset(null)}
+          onDone={() => {
+            const code = recoveryReset.code;
+            setRecoveryReset(null);
+            setRecoveryAfterUse({ code });
+            setLoggedOut(false);
+          }}
+        />
+      )}
+      {/* 密码重置完成后：保留这把恢复代码继续使用，还是更新成新的一把 */}
+      {recoveryAfterUse && (
+        <RecoveryAfterUseModal
+          code={recoveryAfterUse.code}
+          title={project?.meta.familyName || familyName}
+          dirName={serverTarget?.name || ''}
+          onFinished={() => {
+            setRecoveryAfterUse(null);
+            setToast({ text: '密码已重置，现在可以编辑，修改会自动保存。', type: 'success' });
+          }}
+        />
       )}
 
       {/* 网页版数据保存说明弹窗 */}

@@ -80,7 +80,7 @@ export type ServerUnlockMode = 'view' | 'edit';
 export interface LoadedServerProject {
   project: FamilyProject;
   unlock: ServerUnlockMode;
-  /** 是否靠恢复代码解开的（恢复代码是一次性的，用过就要换新的） */
+  /** 是否靠恢复代码解开的（恢复代码只用来验证身份并进入「重置只读密码和编辑密码」流程） */
   viaRecovery: boolean;
   /** 实际解开文件的那把秘密（口令或恢复代码） */
   usedSecret?: string;
@@ -143,8 +143,9 @@ function encodeYrp(project: FamilyProject): Uint8Array {
  * 读取服务器上的档案字节；若为加密信封则用口令解开（明文档案原样返回）。
  * 档案名用目录名/文件名，口令按档案名保活；用新输入的口令解开后写回保活。
  *
- * 用户把恢复代码填进输入框时也能解开（走 blobB）。靠恢复代码解开的只给只读浏览权，
- * 且**不会**把恢复代码当成口令或恢复到本机保活——恢复代码只由用户离线保管：
+ * 用户把恢复代码填进输入框时也能解开（走 blobB）。靠恢复代码解开的标为 viaRecovery：
+ * 它只用于验证身份、进入「重置只读密码和编辑密码」的流程，**不会**把恢复代码当成口令
+ * 或恢复到本机保活——恢复代码只由用户离线保管：
  * 本机记住它，既违背「不保存到本地」，也会让后续保存把恢复代码当密钥用，真实口令反而打不开。
  */
 export async function fetchArchiveBytes(
@@ -711,9 +712,11 @@ export async function fetchServerProjects(): Promise<ServerProjectEntry[]> {
 
 /**
  * 判定打开服务器家谱后能获得的权限：
- * - 设置了只读密码：打开时必须输入密码；只读密码 → 只读浏览，编辑密码 → 可编辑
+ * - 设置了只读密码：打开时必须输入密码；同时设了编辑密码时，只读密码 → 只读浏览、编辑密码 → 可编辑；
+ *   **没设编辑密码时，只读密码就是唯一钥匙，输入它即可编辑**（否则永远无法编辑、也进不了设置去设编辑密码）
+ * - 编辑密码优先：手上有口令时先按输入的口令判定，本机保活的只读口令不会盖过刚输入的编辑密码
  * - 未设置只读密码：直接进入家谱树；设有编辑密码时先只读浏览（编辑需输入编辑密码）
- * - 靠恢复代码解开的：只给只读浏览（恢复代码只是兜底找回，不等于编辑权）
+ * - 靠恢复代码解开的：重置密码前只给只读状态（由调用方随即弹出重置密码流程）
  */
 async function resolveUnlockMode(
   project: FamilyProject,
@@ -724,36 +727,42 @@ async function resolveUnlockMode(
   const viewHash = project.meta.viewPasswordHash;
   const editHash = project.meta.hasPassword ? project.meta.passwordHash : undefined;
   const scope = webUnlockScope(project.meta.familyName, serverName);
+  if (viaRecovery) return 'view';
   // 本地已用编辑密码解锁：直接获得编辑权限
   if (hasWebUnlock(scope)) return 'edit';
-  if (viaRecovery) return 'view';
-  if (!viewHash) {
-    return editHash ? 'view' : 'edit';
+  if (password) {
+    // 明确提交了口令：按这把口令判定（服务器密文可能是用本机保活的只读口令解开的，输入的则是编辑密码）
+    const inputHash = await sha256(password);
+    if (editHash && inputHash === editHash) return 'edit';
+    if (viewHash && inputHash === viewHash) return editHash ? 'view' : 'edit';
+    if (viewHash || editHash) throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
+    return 'edit';
   }
-  // 本地已记住只读密码（最长保活）：直接只读浏览
-  if (hasWebViewUnlock(scope)) return 'view';
-  if (!password) throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
-  const inputHash = await sha256(password);
-  if (inputHash === viewHash) return 'view';
-  if (editHash && inputHash === editHash) return 'edit';
+  if (!viewHash) return editHash ? 'view' : 'edit';
+  // 本地已记住只读密码（最长保活）：直接放行；没有编辑密码时它同时也是编辑权限
+  if (hasWebViewUnlock(scope)) return editHash ? 'view' : 'edit';
   throw new Error('PASSWORD_REQUIRED_OR_INCORRECT');
 }
 
 /** 下载并解包服务器上的某个家谱档案 */
 export async function loadServerProject(entry: ServerProjectEntry, password?: string): Promise<LoadedServerProject> {
   if (entry.kind === 'dir') {
-    const { bytes, sealed, viaRecovery, usedSecret } = await fetchArchiveBytes(
-      entry.url + 'project.yrp',
-      entry.fileName,
-      password
-    );
+    let fetched: Awaited<ReturnType<typeof fetchArchiveBytes>>;
+    try {
+      fetched = await fetchArchiveBytes(entry.url + 'project.yrp', entry.fileName, password);
+    } catch (err) {
+      // 密封档案只认只读密码（解密口令）：本机已保活只读口令时，用户输入的可能是编辑密码。
+      // 改用保活口令解出内容，再由 resolveUnlockMode 按输入的口令决定权限。
+      const vault = archivePassword(entry.fileName);
+      if (!password || !vault || password === vault) throw err;
+      fetched = await fetchArchiveBytes(entry.url + 'project.yrp', entry.fileName);
+    }
+    const { bytes, viaRecovery, usedSecret } = fetched;
     if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
     const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
     if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
     const unlock = await resolveUnlockMode(project, password, entry.fileName, viaRecovery);
-    // 密文档案：能解开即已拿到读取权，本机按只读保活（口令本身另存，供保存与历史版本使用）
-    // 恢复代码解开的除外：恢复代码不是口令，保活它会让后续保存用错密钥
-    if (sealed && !viaRecovery) rememberArchivePassword(entry.fileName, password || archivePassword(entry.fileName));
+    // 口令保活由 fetchArchiveBytes 负责：只有真的用口令解开密文才记住（恢复代码解开的绝不保活）
     // 媒体直接引用服务器 URL（不占内存），同时记录映射供保存时还原
     rewriteMediaPaths(project, (original) => {
       const rel = extractMediaRel(original);

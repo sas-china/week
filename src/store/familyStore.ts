@@ -14,7 +14,7 @@ import {
   createAdoptiveGroupId,
   removePersonFromAdoptiveGroups,
 } from '../types';
-import { sha256, generateAnonymizedNames, grantWebUnlock, webUnlockScope } from '../utils';
+import { sha256, generateAnonymizedNames, grantWebUnlock, grantWebViewUnlock, webUnlockScope } from '../utils';
 import type { TreeLayoutMode } from '../utils/appPrefs';
 import {
   isTauri,
@@ -389,6 +389,17 @@ interface FamilyStore {
   ) => Promise<string | null>;
   /** 用恢复代码打开后，可选择换发一把新的（旧代码对当前档案失效）；旧代码由调用方传入，本机不保存 */
   rotateRecoveryCode: (usedCode: string) => Promise<string | null>;
+  /**
+   * 用恢复代码重置密码（忘记只读密码或编辑密码时的找回通道）：
+   * newViewPassword 非空 = 设置新的只读密码（服务器上的密文同步换钥，恢复代码包裹原样保留）；
+   * newEditPassword 非空 = 设置/重置编辑密码；传 null 表示该项保持不变。
+   * 完成后解除只读锁定（按编辑权限放行）。
+   */
+  resetPasswordsByRecovery: (args: {
+    recoveryCode: string;
+    newViewPassword: string | null;
+    newEditPassword: string | null;
+  }) => Promise<void>;
 
   // 人员操作
   addPerson: (personData?: Partial<Person>) => string;
@@ -1148,6 +1159,83 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     const code = generateRecoveryCode();
     await rotateArchiveRecoveryCode(serverTarget.name, code, [usedCode]);
     return code;
+  },
+
+  resetPasswordsByRecovery: async ({ recoveryCode, newViewPassword, newEditPassword }) => {
+    const { project, currentProjectId, serverTarget } = get();
+    if (!project || !currentProjectId) return;
+    const proof = recoveryCode.trim();
+    if (!proof) throw new Error('缺少恢复代码');
+    if (!newViewPassword && !newEditPassword) throw new Error('请填写要重置的密码（至少填写一项）');
+
+    const hadViewPassword = !!project.meta.viewPasswordHash;
+    let viewPasswordHash = project.meta.viewPasswordHash;
+    let hasPassword = project.meta.hasPassword;
+    let passwordHash = project.meta.passwordHash;
+
+    if (newViewPassword) {
+      // 只读密码即服务器档案的解密口令：换口令必须把当前档案与日志同步换钥
+      //（沿用同一把 DEK，恢复代码包裹原样保留，恢复代码不随口令改变）
+      if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
+        const current = archivePassword(serverTarget.name) || '';
+        await resealServerArchive(serverTarget, current, newViewPassword, proof, false);
+        rememberArchivePassword(serverTarget.name, newViewPassword);
+        // 旧版本曾把恢复代码存在本机：顺手清掉遗留，恢复代码始终不落本地
+        forgetArchiveRecoveryCode(serverTarget.name);
+      }
+      viewPasswordHash = await sha256(newViewPassword);
+    } else if (
+      !isTauri() &&
+      serverTarget?.kind === 'dir' &&
+      project.meta.viewPasswordHash &&
+      !archivePassword(serverTarget.name)
+    ) {
+      // 忘记只读密码后用恢复代码进来：本机没有可用的解密口令，不改只读密码就没法继续加密保存
+      throw new Error('请填写新的只读密码：本机没有可用的只读口令，无法继续加密保存。');
+    }
+
+    if (newEditPassword) {
+      hasPassword = true;
+      passwordHash = await sha256(newEditPassword);
+    }
+
+    const updatedProject: FamilyProject = {
+      ...project,
+      meta: {
+        ...project.meta,
+        viewPasswordHash,
+        hasPassword,
+        passwordHash,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+
+    set({
+      project: updatedProject,
+      ...(newEditPassword ? { projectPassword: newEditPassword } : {}),
+      // 恢复代码已验证持有者身份：重置后直接按编辑权限放行
+      webLocked: false,
+      isDirty: true,
+    });
+
+    if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
+      const scope = webUnlockScope(updatedProject.meta.familyName, serverTarget.name);
+      grantWebUnlock(scope);
+      if (viewPasswordHash) grantWebViewUnlock(scope);
+    }
+
+    autoSave(get);
+    // 服务器上的密文已换钥，元数据必须同步写回后再让界面继续
+    try {
+      await flushServerAutoSave(get);
+    } catch (err) {
+      console.warn('重置密码后保存到服务器失败:', err);
+    }
+
+    const parts: string[] = [];
+    if (newViewPassword) parts.push(hadViewPassword ? '重置只读密码' : '设置只读密码');
+    if (newEditPassword) parts.push(project.meta.hasPassword ? '重置编辑密码' : '设置编辑密码');
+    writeAudit(get, '恢复代码重置密码', `使用恢复代码${parts.join('、')}（家谱「${updatedProject.meta.familyName}」）`);
   },
 
   // ==================== 人员操作 ====================

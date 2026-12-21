@@ -702,7 +702,7 @@ export default function SettingsPage() {
                 <span className="custom-dialog-title">请保存你的恢复代码</span>
               </div>
               <div className="custom-dialog-message">
-                只读密码一旦忘记就无法找回。下面的恢复代码可以在网页端代替密码打开这个家谱——请立即抄写或打印一份离线保存，不要和家谱数据放在一起。
+                只读密码和编辑密码一旦忘记都无法找回。下面的恢复代码可以在网页端用来重置这个家谱的只读密码和编辑密码——请立即抄写或打印一份离线保存，不要和家谱数据放在一起。
                 它只在这一次显示，之后不能再次查看或修改，也不会保存在这台设备上。
               </div>
               <div className="recovery-code-value">{recoveryCodeModal.code}</div>
@@ -907,7 +907,7 @@ export default function SettingsPage() {
                         <span className="status-icon">🔓</span>
                         <div className="status-text">
                           <strong>未启用编辑密码</strong>
-                          <p>未设置编辑密码时，打开家谱即可直接编辑与保存。</p>
+                          <p>未设置编辑密码时，输入只读密码打开即可直接编辑与保存；如需他人仅只读浏览，请设置编辑密码。</p>
                         </div>
                         <button
                           type="button"
@@ -989,8 +989,8 @@ export default function SettingsPage() {
                           <strong>已设置只读密码</strong>
                           <p>
                             {isTauri() || serverTarget?.kind !== 'dir'
-                              ? '打开本家谱需要输入密码：只读密码仅可浏览，编辑密码可直接编辑。'
-                              : '打开本家谱必须输入此密码：家谱文字、历史版本与操作日志已用它加密保存在服务器。忘记后可用首次设置时生成的恢复代码打开（只读浏览，不保存在本机）；修改只读密码不会改变恢复代码。'}
+                              ? '打开本家谱需要输入密码：设置了编辑密码时，只读密码仅可浏览、编辑密码可编辑；未设置编辑密码时，输入只读密码即可编辑。'
+                              : '打开本家谱必须输入此密码：家谱文字、历史版本与操作日志已用它加密保存在服务器。忘记后可在打开时连续输错 3 次密码，改用首次设置时生成的恢复代码重置只读密码和编辑密码（恢复代码不保存在本机）；修改只读密码不会改变恢复代码。'}
                           </p>
                         </div>
                         <div className="password-actions-row" style={{ marginLeft: 'auto', display: 'flex', gap: '8px', flexShrink: 0 }}>

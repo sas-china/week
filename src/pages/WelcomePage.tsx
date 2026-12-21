@@ -16,39 +16,39 @@ import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackY
 import { normalizeRecoveryCode } from '../utils/archiveCrypto';
 import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
 import { subscribeSettings } from '../utils/appSettings';
-import { sha256, grantWebUnlock, grantWebViewUnlock, hasWebUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
+import { sha256, grantWebUnlock, grantWebViewUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { beginProjectLoad, endProjectLoad } from '../store/projectLoadingStore';
-import RecoveryPrintPortal from '../components/RecoveryPrintPortal';
+import RecoveryResetModal from '../components/RecoveryResetModal';
+import RecoveryAfterUseModal from '../components/RecoveryAfterUseModal';
 import type { FamilyProject } from '../types';
 import './WelcomePage.css';
 
-/** 连续输错这么多次密码后，解锁弹窗才提供「用恢复代码解锁」 */
+/** 连续输错这么多次密码后，解锁弹窗才提供「用恢复代码重置密码」 */
 const RECOVERY_UNLOCK_AFTER = 3;
 
 /**
- * 网页版只读锁：档案设置了编辑密码时，网页默认只读。
- * 打开时已取得编辑权限（输入编辑密码）则视为已解锁；
- * 只读密码在本机长期记住，之后打开同一档案无需重复输入。
+ * 网页版只读锁：
+ * - 输入编辑密码打开 → 可编辑，记录解锁状态供刷新后保活；
+ * - 只设置只读密码（没有编辑密码）时，只读密码就是唯一钥匙：打开即可编辑（同时本地记住只读密码）；
+ * - 同时设置了只读密码与编辑密码时，只读密码只授予只读浏览；
+ * - 靠恢复代码解开的（viaRecovery）先按只读处理，随后进入「重置密码」流程再放行。
  */
-function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode) {
+function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode, viaRecovery = false) {
   const store = useFamilyStore.getState();
   const scope = webUnlockScope(project.meta?.familyName, store.serverTarget?.name);
   const hasEditPassword = !!project.meta?.hasPassword && !!project.meta?.passwordHash;
   const hasViewPassword = !!project.meta?.viewPasswordHash;
-  if (!isTauri()) {
+  if (!isTauri() && !viaRecovery) {
     if (unlock === 'edit' && hasEditPassword) {
       // 打开即取得编辑权限，记录解锁状态供刷新后保活
       grantWebUnlock(scope);
     }
-    if (unlock === 'view' && hasViewPassword) {
+    if (hasViewPassword && (unlock === 'view' || (unlock === 'edit' && !hasEditPassword))) {
       // 只读密码本地最长保活，之后打开无需重复输入
       grantWebViewUnlock(scope);
     }
   }
-  const locked =
-    !isTauri() &&
-    (unlock === 'view' ||
-      (hasEditPassword && unlock !== 'edit' && !hasWebUnlock(scope)));
+  const locked = !isTauri() && unlock === 'view';
   useFamilyStore.setState({ webLocked: locked });
 }
 
@@ -89,16 +89,19 @@ export default function WelcomePage() {
   const [viewerLoadingName, setViewerLoadingName] = useState('');
   const [pendingServerEntry, setPendingServerEntry] = useState<ServerProjectEntry | null>(null);
   const [serverUnlockPassword, setServerUnlockPassword] = useState('');
-  // 解锁方式：密码，或连续输错多次后改用恢复代码（只读浏览）
+  // 解锁方式：密码，或连续输错多次后改用恢复代码重置密码
   const [unlockMode, setUnlockMode] = useState<'password' | 'recovery'>('password');
   const [serverUnlockAttempts, setServerUnlockAttempts] = useState(0);
   const [serverUnlockError, setServerUnlockError] = useState('');
-  // 用恢复代码打开后：问用户保留原代码继续用，还是更新为新代码
-  const [recoveryChoice, setRecoveryChoice] = useState<{ code: string; title: string; name: string } | null>(null);
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
-  // 更新恢复代码后换发的新代码：只显示这一次，先让用户抄下来，再进入家谱
-  const [freshRecovery, setFreshRecovery] = useState<{ code: string; title: string; name: string } | null>(null);
-  const [recoveryCopied, setRecoveryCopied] = useState(false);
+  // 用恢复代码打开后：先重置只读密码/编辑密码，再问保留原代码继续用还是换发新代码
+  const [recoveryReset, setRecoveryReset] = useState<{
+    code: string;
+    title: string;
+    name: string;
+    hasViewPassword: boolean;
+    hasEditPassword: boolean;
+  } | null>(null);
+  const [recoveryAfterUse, setRecoveryAfterUse] = useState<{ code: string; title: string; name: string } | null>(null);
 
   // 网页查看器：历史版本弹窗（最近一次修改 / 前一天 / 前一周 / 前一个月 / 前一年）
   const [historyEntry, setHistoryEntry] = useState<ServerProjectEntry | null>(null);
@@ -263,7 +266,7 @@ export default function WelcomePage() {
       // 记录服务器保存目标与解密密码（加密档案保存时沿用同一密码）
       setServerTarget({ kind: entry.kind, name: entry.fileName });
       if (unlock === 'edit' && pwd) useFamilyStore.setState({ projectPassword: pwd });
-      applyWebReadOnly(serverProject, unlock);
+      applyWebReadOnly(serverProject, unlock, viaRecovery);
       setPendingServerEntry(null);
       setServerUnlockPassword('');
       setServerUnlockError('');
@@ -280,11 +283,17 @@ export default function WelcomePage() {
           requireEncryption: !!serverProject.meta.viewPasswordHash,
         }
       );
-      // 用恢复代码打开（只读浏览）：问一下是保留这把代码继续用，还是更新成新的一把。
+      // 用恢复代码打开：先重置只读密码与编辑密码，再问保留这把代码继续用还是换发新的一把。
       // 只要这次是用户亲手输入口令打开的（pwd 非空）且走的是恢复代码通道，输入的就是恢复代码
       const typedRecovery = viaRecovery && !!pwd;
       if (typedRecovery) {
-        setRecoveryChoice({ code: normalizeRecoveryCode(pwd!), title: entry.title, name: entry.fileName });
+        setRecoveryReset({
+          code: normalizeRecoveryCode(pwd!),
+          title: entry.title,
+          name: entry.fileName,
+          hasViewPassword: !!serverProject.meta.viewPasswordHash,
+          hasEditPassword: !!serverProject.meta.hasPassword && !!serverProject.meta.passwordHash,
+        });
         return;
       }
       navigate('/tree');
@@ -309,7 +318,7 @@ export default function WelcomePage() {
         if (attempts >= RECOVERY_UNLOCK_AFTER) {
           // 连续输错多次：切到恢复代码模式
           setUnlockMode('recovery');
-          setServerUnlockError('密码已多次输错。如果忘记了只读密码，请输入当初保存的恢复代码打开家谱（只读浏览）。');
+          setServerUnlockError('密码已多次输错。如果忘记了密码，请输入当初保存的恢复代码来重置只读密码和编辑密码。');
         } else {
           setUnlockMode('password');
           setServerUnlockError(`密码错误，请重新输入（已错 ${attempts} 次）`);
@@ -319,28 +328,6 @@ export default function WelcomePage() {
       }
     } finally {
       setViewerLoadingName('');
-    }
-  };
-
-  /** 恢复代码用完后选择「更新恢复代码」：换发一把新的并只显示这一次 */
-  const handleUpdateRecoveryCode = async () => {
-    if (!recoveryChoice || recoveryBusy) return;
-    setRecoveryBusy(true);
-    try {
-      const code = await useFamilyStore.getState().rotateRecoveryCode(recoveryChoice.code);
-      const info = recoveryChoice;
-      setRecoveryChoice(null);
-      if (code) {
-        setRecoveryCopied(false);
-        setFreshRecovery({ code, title: info.title, name: info.name });
-      } else {
-        navigate('/tree');
-      }
-    } catch (e: any) {
-      showCustomAlert(`更新恢复代码失败：${e?.message || e}`, '提示', () => navigate('/tree'));
-      setRecoveryChoice(null);
-    } finally {
-      setRecoveryBusy(false);
     }
   };
 
@@ -1338,12 +1325,12 @@ export default function WelcomePage() {
                 <div className="form-hint" style={{ marginTop: '8px' }}>
                   {unlockMode === 'recovery' ? (
                     <>
-                      恢复代码可以代替只读密码打开家谱，但只能浏览、不能编辑。
+                      恢复代码用于重置这个家谱的只读密码和编辑密码。
                       <br />
-                      打开后会询问：保留这把恢复代码继续使用，还是更新为一把新的。
+                      验证通过后会让你设置新密码，并询问保留这把恢复代码继续使用，还是更新为一把新的。
                     </>
                   ) : (
-                    <>只读密码：仅可浏览家谱；编辑密码：可直接进入编辑模式。</>
+                    <>设置编辑密码后：只读密码仅可浏览家谱，编辑密码可进入编辑模式；未设置编辑密码时，输入只读密码即可编辑。</>
                   )}
                 </div>
                 <div className="form-hint" style={{ marginTop: '8px' }}>
@@ -1370,7 +1357,7 @@ export default function WelcomePage() {
                           setServerUnlockError('');
                         }}
                       >
-                        忘记密码？用恢复代码解锁
+                        忘记密码？用恢复代码重置
                       </button>
                     )
                   )}
@@ -1400,111 +1387,42 @@ export default function WelcomePage() {
                 disabled={!serverUnlockPassword.trim() || Boolean(viewerLoadingName)}
                 onClick={() => openServerEntry(pendingServerEntry, serverUnlockPassword.trim(), unlockMode)}
               >
-                确定解锁
+                {unlockMode === 'recovery' ? '验证恢复代码' : '确定解锁'}
               </button>
             </div>
           </div>
         </div>
       )}
-      {/* 用恢复代码打开后：保留继续使用，还是更新成新的一把 */}
-      {recoveryChoice && (
-        <div className="modal-overlay">
-          <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>恢复代码验证通过</h3>
-            </div>
-            <div className="modal-body">
-              <div className="form-hint" style={{ lineHeight: 1.8 }}>
-                已用恢复代码打开家谱「{recoveryChoice.title}」（只读浏览）。这把恢复代码接下来怎么处理？
-              </div>
-              <ul style={{ margin: '10px 0 0', paddingLeft: '20px', fontSize: '13px', lineHeight: 1.8, color: 'var(--color-text-secondary)' }}>
-                <li><strong>保留继续使用</strong>：恢复代码保持有效，以后忘记密码还能用它打开。</li>
-                <li><strong>更新恢复代码</strong>：换发一把新的，旧的立刻失效；新代码只显示这一次，请当场抄写或打印。</li>
-              </ul>
-            </div>
-            <div className="modal-footer">
-              <button
-                className="btn btn-secondary"
-                disabled={recoveryBusy}
-                onClick={() => {
-                  setRecoveryChoice(null);
-                  navigate('/tree');
-                }}
-              >
-                保留，继续使用
-              </button>
-              <button
-                className="btn btn-primary"
-                disabled={recoveryBusy}
-                onClick={() => void handleUpdateRecoveryCode()}
-              >
-                {recoveryBusy ? '正在更新…' : '更新恢复代码'}
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* 恢复代码验证通过：先重置只读密码与编辑密码 */}
+      {recoveryReset && (
+        <RecoveryResetModal
+          code={recoveryReset.code}
+          title={recoveryReset.title}
+          hasViewPassword={recoveryReset.hasViewPassword}
+          hasEditPassword={recoveryReset.hasEditPassword}
+          requireNewViewPassword={recoveryReset.hasViewPassword}
+          onCancel={() => {
+            setRecoveryReset(null);
+            useFamilyStore.getState().closeProject();
+          }}
+          onDone={() => {
+            const info = recoveryReset;
+            setRecoveryReset(null);
+            setRecoveryAfterUse({ code: info.code, title: info.title, name: info.name });
+          }}
+        />
       )}
-      {/* 更新恢复代码后换发的新代码：只显示这一次，先抄下来再进入家谱 */}
-      {freshRecovery && (
-        <>
-          <div className="modal-overlay">
-            <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
-                <h3>请保存新的恢复代码</h3>
-              </div>
-              <div className="modal-body">
-                <div className="form-hint" style={{ marginBottom: '4px' }}>
-                  恢复代码已经更新，旧的恢复代码立刻失效。新代码只在这一次显示，不会保存在本机，
-                  请立即抄写或打印一份离线保存，不要和家谱数据放在一起。
-                </div>
-                <div className="recovery-code-value">{freshRecovery.code}</div>
-                <p className="recovery-print-note">
-                  家谱：{freshRecovery.title}
-                  <br />
-                  档案目录：{freshRecovery.name}
-                  <br />
-                  请离线保存，不要与家谱数据放在一起。
-                </p>
-                {recoveryCopied && (
-                  <div className="form-hint" style={{ color: 'var(--color-success, #16a34a)' }}>
-                    已复制到剪贴板
-                  </div>
-                )}
-              </div>
-              <div className="modal-footer">
-                <button
-                  className="btn btn-bordered"
-                  onClick={() => {
-                    navigator.clipboard
-                      ?.writeText(freshRecovery.code)
-                      .then(() => setRecoveryCopied(true))
-                      .catch(() => setRecoveryCopied(false));
-                  }}
-                >
-                  复制
-                </button>
-                <button className="btn btn-secondary" onClick={() => window.print()}>
-                  打印
-                </button>
-                <button
-                  className="btn btn-primary"
-                  onClick={() => {
-                    setFreshRecovery(null);
-                    setRecoveryCopied(false);
-                    navigate('/tree');
-                  }}
-                >
-                  我已保存，进入家谱
-                </button>
-              </div>
-            </div>
-          </div>
-          <RecoveryPrintPortal
-            code={freshRecovery.code}
-            familyName={freshRecovery.title}
-            archiveName={freshRecovery.name}
-          />
-        </>
+      {/* 密码重置完成后：保留这把恢复代码继续使用，还是更新成新的一把 */}
+      {recoveryAfterUse && (
+        <RecoveryAfterUseModal
+          code={recoveryAfterUse.code}
+          title={recoveryAfterUse.title}
+          dirName={recoveryAfterUse.name}
+          onFinished={() => {
+            setRecoveryAfterUse(null);
+            navigate('/tree');
+          }}
+        />
       )}
       {/* 首页历史版本：5 个时间槽位 + 编辑密码校验后只读预览 */}
       {historyEntry && (
