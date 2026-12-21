@@ -14,16 +14,6 @@
 
 本项目与原项目同样遵循 [GPL-3.0](./LICENSE) 协议开源。如果这个项目对您有帮助，也欢迎给[原项目](https://github.com/hcllmsx/yiranji)点一个 Star。
 
-## 预览
-
-### 网页版首页
-
-![网页版首页](./docs/web-home.png)
-
-### 网页版家族树
-
-![网页版家族树](./docs/web-tree.png)
-
 ## 下载与安装
 
 - 网页版（Docker 构建与安装）：见 [docs/docker-deploy.md](./docs/docker-deploy.md)
