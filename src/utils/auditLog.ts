@@ -15,7 +15,7 @@ import { getOperatorName } from './appPrefs';
 import { isTauri, convertLocalSrc, writeBinaryFile } from './tauri';
 import { bytesToBase64 } from './yrjBrowser';
 import { fetchArchiveBytes } from './serverViewer';
-import { archivePassword, sealBytes } from './archiveCrypto';
+import { archivePassword, archiveRecoveryCode, isSealed, sealBytes } from './archiveCrypto';
 
 export const AUDIT_LOG_LIMIT = 3000;
 export const AUDIT_LOG_UPDATED_EVENT = 'week:audit-log-updated';
@@ -48,6 +48,8 @@ export interface AuditLogContext {
   serverTarget?: ServerTarget | null;
   workspacePath?: string | null;
   familyName?: string;
+  /** 该家谱启用了只读密码：日志必须与正文一样密封，没有口令时宁可不写服务器也不落明文 */
+  requireEncryption?: boolean;
 }
 
 interface LogStorage {
@@ -269,17 +271,44 @@ async function readEntries(storage: LogStorage): Promise<AuditLogEntry[]> {
   return readLocal(storage);
 }
 
-async function writeEntries(storage: LogStorage, payload: AuditLogFile): Promise<void> {
+/** 服务器上现有的日志是不是密文（避免没口令时把明文写回密文档案旁边） */
+async function serverLogSealed(url?: string): Promise<boolean> {
+  if (!url) return false;
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return false;
+    return isSealed(new Uint8Array(await res.arrayBuffer()));
+  } catch {
+    return false;
+  }
+}
+
+async function writeEntries(
+  storage: LogStorage,
+  payload: AuditLogFile,
+  requireEncryption = false
+): Promise<void> {
   if (storage.kind === 'server') {
     const text = JSON.stringify(payload, null, 2);
     // 本机存有该档案的解密口令即说明档案是密文的，日志一起密封，别留明文尾巴
     const vault = storage.targetName ? archivePassword(storage.targetName) : '';
+    if (!vault && storage.targetName) {
+      const existingSealed = await serverLogSealed(storage.url);
+      if (existingSealed || requireEncryption) {
+        // 档案要求加密而本机没有口令（例如用恢复代码打开的只读会话）：
+        // 宁可不写服务器日志，也不能在密文档案旁边留一份明文日志
+        writeLocal(storage, payload);
+        console.warn('本机没有解密口令，本次操作日志只保存在本机，未写入服务器。');
+        return;
+      }
+    }
     const body: BlobPart =
       vault && storage.targetName
         ? (await sealBytes(
             storage.targetName,
             new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>,
-            vault
+            vault,
+            storage.targetName ? archiveRecoveryCode(storage.targetName) || undefined : undefined
           )) as unknown as BlobPart
         : text;
     const res = await fetch(storage.url as string, {
@@ -361,7 +390,7 @@ export async function recordAuditLog(
         updatedAt: entry.time,
         entries,
       };
-      await writeEntries(storage, payload);
+      await writeEntries(storage, payload, ctx.requireEncryption);
     });
     notifyUpdated(storage, ctx.familyName);
   } catch (err) {

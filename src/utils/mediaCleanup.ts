@@ -568,6 +568,7 @@ export function startMediaCleanup(): boolean {
     serverTarget: target,
     workspacePath: state.currentFilePath,
     familyName: project.meta?.familyName,
+    requireEncryption: !!project.meta?.viewPasswordHash,
   };
 
   void (async () => {

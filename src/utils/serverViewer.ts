@@ -16,11 +16,16 @@ import { sha256, hasWebUnlock, hasWebViewUnlock, webUnlockScope } from './index'
 import {
   ARCHIVE_DECRYPT_ERROR,
   archivePassword,
+  archiveRecoveryCode,
   archiveRequiresEncryption,
   forgetArchivePassword,
+  isDualKeySealed,
   isSealed,
   openSealedBytes,
+  openSealedBytesWithMeta,
   rememberArchivePassword,
+  rememberArchiveRecoveryCode,
+  resealSealedBytes,
   sealBytes,
 } from './archiveCrypto';
 
@@ -75,6 +80,10 @@ export type ServerUnlockMode = 'view' | 'edit';
 export interface LoadedServerProject {
   project: FamilyProject;
   unlock: ServerUnlockMode;
+  /** 是否靠恢复代码解开的（恢复代码是一次性的，用过就要换新的） */
+  viaRecovery: boolean;
+  /** 实际解开文件的那把秘密（口令或恢复代码） */
+  usedSecret?: string;
 }
 
 export interface ServerProjectEntry {
@@ -133,26 +142,46 @@ function encodeYrp(project: FamilyProject): Uint8Array {
 /**
  * 读取服务器上的档案字节；若为加密信封则用口令解开（明文档案原样返回）。
  * 档案名用目录名/文件名，口令按档案名保活；用新输入的口令解开后写回保活。
+ *
+ * 口令解不开时会退而尝试恢复代码（本机保活的那份，或用户直接填在口令框里的）。
+ * 靠恢复代码解开的只给只读浏览权，且**不会**把恢复代码当成口令保活——
+ * 那会让后续保存用恢复代码当密钥加密，真实口令反而打不开。
  */
 export async function fetchArchiveBytes(
   url: string,
   targetName: string,
   password?: string,
   allowMissing = false
-): Promise<{ bytes: Uint8Array; sealed: boolean }> {
+): Promise<{ bytes: Uint8Array; sealed: boolean; viaRecovery: boolean; usedSecret?: string }> {
   const res = await fetch(url, { cache: 'no-store' });
-  if (allowMissing && res.status === 404) return { bytes: new Uint8Array(0), sealed: false };
+  if (allowMissing && res.status === 404) return { bytes: new Uint8Array(0), sealed: false, viaRecovery: false };
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
   const raw = new Uint8Array(await res.arrayBuffer());
-  if (!isSealed(raw)) return { bytes: raw, sealed: false };
+  if (!isSealed(raw)) return { bytes: raw, sealed: false, viaRecovery: false };
 
   const vault = archivePassword(targetName);
   const candidate = password || vault;
-  if (!candidate) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  const recovery = archiveRecoveryCode(targetName);
+  if (!candidate && !recovery) throw new Error(ARCHIVE_DECRYPT_ERROR);
   try {
-    const plain = await openSealedBytes(raw, candidate);
-    if (!password || password !== vault) rememberArchivePassword(targetName, candidate);
-    return { bytes: plain, sealed: true };
+    const opened = await openSealedBytesWithMeta(raw, candidate, recovery || candidate);
+    if (opened.viaRecovery) {
+      // 恢复代码解开的：保活的口令多半已经失效（否则先被口令解开），清掉避免反复试错
+      if (vault && candidate === vault) forgetArchivePassword(targetName);
+      // 用户把恢复代码填在口令框里也能解开——那就把它记到本机，这台设备以后保存时
+      // 也能继续带上恢复代码（否则纸上的码对不上新文件）
+      if (opened.usedSecret && opened.usedSecret !== recovery) {
+        rememberArchiveRecoveryCode(targetName, opened.usedSecret);
+      }
+    } else if (!password || password !== vault) {
+      rememberArchivePassword(targetName, candidate);
+    }
+    return {
+      bytes: opened.bytes,
+      sealed: true,
+      viaRecovery: opened.viaRecovery,
+      usedSecret: opened.usedSecret,
+    };
   } catch (err) {
     // 保活的口令失效（例如别的设备改了口令）：清掉，让界面重新弹框
     if (vault && (!password || password === vault)) {
@@ -168,21 +197,148 @@ export async function fetchArchiveBytes(
  * 只用「解密口令」（打开档案时进保活的那把）；外部传入的口令必须能对上
  * meta.viewPasswordHash 才采信，避免误用编辑密码把密文换成另一把钥匙。
  * 密封但拿不到口令时拒绝保存，避免把明文写回覆盖服务器上的密文档案。
+ *
+ * previousSealed 是服务器上当前那份密文：带着它重密封时沿用同一把 DEK，
+ * 用户记在纸上的恢复代码在后续保存后依然有效。
  */
 export async function sealTextForWrite(
   targetName: string,
   viewPasswordHash: string | undefined,
   bytes: Uint8Array,
-  password?: string
-): Promise<Uint8Array> {
-  if (!archiveRequiresEncryption(viewPasswordHash)) return bytes;
+  password?: string,
+  previousSealed?: Uint8Array
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!archiveRequiresEncryption(viewPasswordHash)) return bytes as Uint8Array<ArrayBuffer>;
   let candidate = archivePassword(targetName);
   if (!candidate && password && (await sha256(password)) === viewPasswordHash) candidate = password;
   if (!candidate) {
     throw new Error('该家谱已启用解密口令，但本机没有可用口令：请重新打开家谱并输入解密口令后再保存。');
   }
   rememberArchivePassword(targetName, candidate);
-  return sealBytes(targetName, bytes as Uint8Array<ArrayBuffer>, candidate);
+  const recovery = archiveRecoveryCode(targetName) || undefined;
+  if (previousSealed && previousSealed.length && isSealed(previousSealed)) {
+    try {
+      return await resealSealedBytes(
+        targetName,
+        previousSealed as Uint8Array<ArrayBuffer>,
+        bytes as Uint8Array<ArrayBuffer>,
+        candidate,
+        [candidate, recovery].filter((k): k is string => !!k),
+        recovery
+      );
+    } catch {
+      // 解不开旧文件（换过密钥等）就全新密封，功能不受影响
+    }
+  }
+  return sealBytes(
+    targetName,
+    bytes as Uint8Array<ArrayBuffer>,
+    candidate,
+    recovery
+  );
+}
+
+/**
+ * 校验一段恢复代码：能解开服务器上当前档案的「恢复代码包裹」才算数，
+ * 通过后把它记到本机（这样这台设备后续保存时也能继续带上恢复代码）。
+ */
+export async function adoptArchiveRecoveryCode(targetName: string, code: string): Promise<boolean> {
+  const dirUrl = serverDirUrl(targetName);
+  const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
+  if (!res.ok) return false;
+  const raw = new Uint8Array(await res.arrayBuffer());
+  if (!isSealed(raw)) return false;
+  try {
+    const opened = await openSealedBytesWithMeta(raw, undefined, code);
+    if (!opened.viaRecovery) return false;
+    rememberArchiveRecoveryCode(targetName, code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 换一把恢复代码：把当前档案里「恢复代码包裹」换成新的。
+ *
+ * 口令包裹（blobA）原样保留——DEK 没变，原来那把口令照样能打开档案，
+ * 所以这一步不需要知道口令，只需要能解开当前文件（口令或旧恢复代码都行）。
+ * 旧恢复代码对当前档案就此失效（历史版本仍绑定在它当时的代码上）。
+ *
+ * 历史快照也一并换：能用旧代码解开的都换成新代码，让「用一次就作废」覆盖整个档案；
+ * 解不开的（绑定在更早的口令上）原样保留，不去动它的钥匙。
+ */
+export async function rotateArchiveRecoveryCode(
+  targetName: string,
+  newCode: string,
+  openKeys?: string[]
+): Promise<number> {
+  const dirUrl = serverDirUrl(targetName);
+  const keys = (
+    openKeys && openKeys.length
+      ? openKeys
+      : [archivePassword(targetName), archiveRecoveryCode(targetName)]
+  ).filter((k) => !!k);
+  if (!keys.length) throw new Error('本机没有这个档案的口令或恢复代码，无法更换恢复代码。');
+  const urls = [dirUrl + 'project.yrp', dirUrl + 'logs.json'];
+  try {
+    for (const v of await listHistoryVersions(dirUrl)) urls.push(v.url);
+  } catch {
+    // 列不出历史版本就只换当前这两份
+  }
+  let rotated = 0;
+  for (const url of urls) {
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const raw = new Uint8Array(await res.arrayBuffer());
+      // 明文档案没有恢复代码通道，跳过
+      if (!isSealed(raw)) continue;
+      let out: Uint8Array<ArrayBuffer>;
+      if (isDualKeySealed(raw)) {
+        const plain = await openSealedBytes(raw, keys[0], keys[1]);
+        out = await resealSealedBytes(
+          targetName,
+          raw as Uint8Array<ArrayBuffer>,
+          plain as Uint8Array<ArrayBuffer>,
+          '',
+          keys,
+          newCode,
+          true,
+          true
+        );
+      } else {
+        // 旧格式（v1，只有口令一道锁）：顺手升级成双钥匙格式，恢复代码从此对这份文件有效
+        const plain = await openSealedBytes(raw, keys[0]);
+        out = await sealBytes(targetName, plain as Uint8Array<ArrayBuffer>, keys[0], newCode);
+      }
+      await putBytes(url, out);
+      rotated++;
+    } catch {
+      // 单个文件打不开（绑在别的口令上）就跳过，不影响其它文件换码
+    }
+  }
+  rememberArchiveRecoveryCode(targetName, newCode);
+  return rotated;
+}
+
+/**
+ * 校验一段恢复代码是不是当前档案真正认的那一把（不写本机）。
+ * 恢复代码本身也能当身份证明：能解开服务器上的档案，就说明持有者确实拿到了那把钥匙。
+ */
+export async function verifyArchiveRecoveryCode(targetName: string, code: string): Promise<boolean> {
+  const trimmed = (code || '').trim();
+  if (!trimmed) return false;
+  try {
+    const res = await fetch(serverDirUrl(targetName) + 'project.yrp', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const raw = new Uint8Array(await res.arrayBuffer());
+    if (!isSealed(raw)) return false;
+    const opened = await openSealedBytesWithMeta(raw, undefined, trimmed);
+    return opened.viaRecovery;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -194,15 +350,21 @@ export async function sealTextForWrite(
  * 只有新口令能开，等于借改口令把历史清掉；不重密封，历史就仍然绑定在它当时的
  * 口令上，知情人随时解得开。明文的历史版本（加密启用前的老快照）补密封，别在
  * 密文档案旁边留明文口。取消口令时也不删旧密文，只是它们需要当时的口令才能打开。
+ *
+ * recoveryCode：同一把 DEK 额外用恢复代码包裹一份，口令忘了还能靠它解开；
+ * 换钥时沿用同一个恢复代码，用户记在纸上那份保持有效。
  */
 export async function resealServerArchive(
   target: ServerTarget,
   oldPassword: string,
-  newPassword: string | null
+  newPassword: string | null,
+  recoveryCode?: string,
+  replaceRecovery = false
 ): Promise<{ resealed: number; sealedHistory: number; keptHistory: number }> {
   if (target.kind !== 'dir') return { resealed: 0, sealedHistory: 0, keptHistory: 0 };
   const dirUrl = serverDirUrl(target.name);
   const versions = await listHistoryVersions(dirUrl);
+  const recovery = recoveryCode || archiveRecoveryCode(target.name) || undefined;
 
   let resealed = 0;
   for (const url of [dirUrl + 'project.yrp', dirUrl + 'logs.json']) {
@@ -218,7 +380,7 @@ export async function resealServerArchive(
     let plain: Uint8Array = raw;
     if (isSealed(raw)) {
       try {
-        plain = await openSealedBytes(raw, oldPassword);
+        plain = await openSealedBytes(raw, oldPassword, recovery);
       } catch {
         throw new Error('原解密口令不正确，无法重新加密档案。');
       }
@@ -230,7 +392,23 @@ export async function resealServerArchive(
       continue;
     }
     if (bytesEqual(plain, raw)) continue;
-    await putBytes(url, await sealBytes(target.name, plain as Uint8Array<ArrayBuffer>, newPassword));
+    if (isSealed(raw)) {
+      // 沿用同一把 DEK 重密封：纸上的恢复代码在改口令后依然有效
+      await putBytes(
+        url,
+        await resealSealedBytes(
+          target.name,
+          raw as Uint8Array<ArrayBuffer>,
+          plain as Uint8Array<ArrayBuffer>,
+          newPassword,
+          [oldPassword, recovery].filter((k): k is string => !!k),
+          recovery,
+          replaceRecovery
+        )
+      );
+    } else {
+      await putBytes(url, await sealBytes(target.name, plain as Uint8Array<ArrayBuffer>, newPassword, recovery));
+    }
     resealed++;
   }
 
@@ -249,7 +427,10 @@ export async function resealServerArchive(
         keptHistory++;
         continue;
       }
-      await putBytes(v.url, await sealBytes(target.name, raw as Uint8Array<ArrayBuffer>, newPassword));
+      await putBytes(
+        v.url,
+        await sealBytes(target.name, raw as Uint8Array<ArrayBuffer>, newPassword, recovery)
+      );
       sealedHistory++;
     } catch {
       // 单个历史版本处理失败不影响口令已改这件事，下次保存的快照逻辑仍会密封
@@ -552,17 +733,20 @@ export async function fetchServerProjects(): Promise<ServerProjectEntry[]> {
  * 判定打开服务器家谱后能获得的权限：
  * - 设置了只读密码：打开时必须输入密码；只读密码 → 只读浏览，编辑密码 → 可编辑
  * - 未设置只读密码：直接进入家谱树；设有编辑密码时先只读浏览（编辑需输入编辑密码）
+ * - 靠恢复代码解开的：只给只读浏览（恢复代码只是兜底找回，不等于编辑权）
  */
 async function resolveUnlockMode(
   project: FamilyProject,
   password: string | undefined,
-  serverName: string
+  serverName: string,
+  viaRecovery = false
 ): Promise<ServerUnlockMode> {
   const viewHash = project.meta.viewPasswordHash;
   const editHash = project.meta.hasPassword ? project.meta.passwordHash : undefined;
   const scope = webUnlockScope(project.meta.familyName, serverName);
   // 本地已用编辑密码解锁：直接获得编辑权限
   if (hasWebUnlock(scope)) return 'edit';
+  if (viaRecovery) return 'view';
   if (!viewHash) {
     return editHash ? 'view' : 'edit';
   }
@@ -578,13 +762,18 @@ async function resolveUnlockMode(
 /** 下载并解包服务器上的某个家谱档案 */
 export async function loadServerProject(entry: ServerProjectEntry, password?: string): Promise<LoadedServerProject> {
   if (entry.kind === 'dir') {
-    const { bytes, sealed } = await fetchArchiveBytes(entry.url + 'project.yrp', entry.fileName, password);
+    const { bytes, sealed, viaRecovery, usedSecret } = await fetchArchiveBytes(
+      entry.url + 'project.yrp',
+      entry.fileName,
+      password
+    );
     if (!isYrpMagic(bytes)) throw new Error('工程数据文件头无效');
     const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
     if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
-    const unlock = await resolveUnlockMode(project, password, entry.fileName);
+    const unlock = await resolveUnlockMode(project, password, entry.fileName, viaRecovery);
     // 密文档案：能解开即已拿到读取权，本机按只读保活（口令本身另存，供保存与历史版本使用）
-    if (sealed) rememberArchivePassword(entry.fileName, password || archivePassword(entry.fileName));
+    // 恢复代码解开的除外：恢复代码不是口令，保活它会让后续保存用错密钥
+    if (sealed && !viaRecovery) rememberArchivePassword(entry.fileName, password || archivePassword(entry.fileName));
     // 媒体直接引用服务器 URL（不占内存），同时记录映射供保存时还原
     rewriteMediaPaths(project, (original) => {
       const rel = extractMediaRel(original);
@@ -593,7 +782,7 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
       mediaRefs.set(src, { relPath: rel, originalPath: original });
       return src;
     });
-    return { project, unlock };
+    return { project, unlock, viaRecovery, usedSecret };
   }
 
   const res = await fetch(entry.url, { cache: 'no-store' });
@@ -602,12 +791,12 @@ export async function loadServerProject(entry: ServerProjectEntry, password?: st
   if (entry.fileName.toLowerCase().endsWith('.yrj')) {
     // 加密档案解密即拥有编辑权
     const project = await unpackYrjBytes(bytes, password);
-    return { project, unlock: 'edit' };
+    return { project, unlock: 'edit', viaRecovery: false };
   }
   const project = JSON.parse(new TextDecoder().decode(bytes)) as FamilyProject;
   if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱 JSON 文件');
   const unlock = await resolveUnlockMode(project, password, entry.fileName);
-  return { project, unlock };
+  return { project, unlock, viaRecovery: false };
 }
 
 /**
@@ -676,18 +865,27 @@ async function snapshotHistoryBeforeSave(
   dirUrl: string,
   newYrpBytes: Uint8Array,
   viewPasswordHash?: string,
-  password?: string
+  password?: string,
+  previous?: { bytes: Uint8Array<ArrayBuffer>; lastModified: string | null }
 ): Promise<void> {
   try {
-    const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
-    if (!res.ok) return;
-    const oldBytes = new Uint8Array(await res.arrayBuffer());
+    let oldBytes: Uint8Array<ArrayBuffer>;
+    let lastModified: string | null = null;
+    if (previous) {
+      oldBytes = previous.bytes;
+      lastModified = previous.lastModified;
+    } else {
+      const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
+      if (!res.ok) return;
+      lastModified = res.headers.get('Last-Modified');
+      oldBytes = new Uint8Array(await res.arrayBuffer());
+    }
     // 密文档案每次密封的 salt/iv 都不同，内容比较要在明文之间做，留存仍保存原密文
-    let compareBase: Uint8Array = oldBytes;
-    let storeBytes: Uint8Array = oldBytes;
+    let compareBase: Uint8Array<ArrayBuffer> = oldBytes;
+    let storeBytes: Uint8Array<ArrayBuffer> = oldBytes;
     if (isSealed(oldBytes)) {
       try {
-        compareBase = await openSealedBytes(oldBytes, archivePassword(dirName));
+        compareBase = await openSealedBytes(oldBytes, archivePassword(dirName), archiveRecoveryCode(dirName));
       } catch {
         compareBase = oldBytes;
       }
@@ -696,7 +894,7 @@ async function snapshotHistoryBeforeSave(
       storeBytes = await sealTextForWrite(dirName, viewPasswordHash, oldBytes, password);
     }
     if (bytesEqual(compareBase, newYrpBytes)) return;
-    let ts = Date.parse(res.headers.get('Last-Modified') || '');
+    let ts = Date.parse(lastModified || '');
     if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
     if (ts > Date.now()) ts = Date.now();
     await putBytes(dirUrl + HISTORY_DIR + `v-${ts}.yrp`, storeBytes);
@@ -768,12 +966,22 @@ export async function saveServerProject(
 
   // 工程数据：覆盖前先把旧版本存入历史版本
   const yrpBytes = encodeYrp(packed);
-  await snapshotHistoryBeforeSave(target.name, dirUrl, yrpBytes, packed.meta?.viewPasswordHash, password);
+  // 顺带取回服务器上当前那份密文：重密封时沿用同一把 DEK，纸上的恢复代码继续有效
+  let previous: { bytes: Uint8Array<ArrayBuffer>; lastModified: string | null } | undefined;
+  try {
+    const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
+    if (res.ok) {
+      previous = { bytes: new Uint8Array(await res.arrayBuffer()), lastModified: res.headers.get('Last-Modified') };
+    }
+  } catch {
+    // 取不到就当没有旧版本，不影响保存
+  }
+  await snapshotHistoryBeforeSave(target.name, dirUrl, yrpBytes, packed.meta?.viewPasswordHash, password, previous);
   // 密封只用「解密口令」（打开档案时存进保活），不能用传进来的编辑密码，
   // 否则编辑后写回的密文换了一把钥匙，下次用解密口令反而打不开。
   await putBytes(
     dirUrl + 'project.yrp',
-    await sealTextForWrite(target.name, packed.meta?.viewPasswordHash, yrpBytes, password)
+    await sealTextForWrite(target.name, packed.meta?.viewPasswordHash, yrpBytes, password, previous?.bytes)
   );
 
   await updateServerSyncMeta(dirUrl, packed.meta.familyName || target.name, packed, yrpBytes.length);
@@ -1025,15 +1233,17 @@ export async function fetchServerHistoryInfo(entry: ServerProjectEntry): Promise
 
 /**
  * 读取历史版本快照的明文。历史可能密封在旧一代表口令下（改口令时刻意不重密封），
- * 所以先试本机保活口令，再试用户现填的口令；**解开成功也不写回保活**——旧口令一旦
- * 被当作当前解密口令，下一次自动保存就按它重新密封，档案会被换成另一把钥匙锁死。
+ * 所以先试本机保活口令，再试用户现填的口令与恢复代码；**解开成功也不写回保活**——
+ * 旧口令一旦被当作当前解密口令，下一次自动保存就按它重新密封，档案会被换成另一把钥匙锁死。
  */
 async function fetchHistoryBytes(url: string, dirName: string, password?: string): Promise<Uint8Array> {
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
   const raw = new Uint8Array(await res.arrayBuffer());
   if (!isSealed(raw)) return raw;
-  const candidates = [...new Set([archivePassword(dirName), password].filter((c): c is string => !!c))];
+  const candidates = [
+    ...new Set([archivePassword(dirName), password, archiveRecoveryCode(dirName)].filter((c): c is string => !!c)),
+  ];
   for (const candidate of candidates) {
     try {
       return await openSealedBytes(raw, candidate);

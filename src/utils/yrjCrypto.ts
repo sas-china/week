@@ -386,14 +386,45 @@ export async function yrjEncryptGcm(
   iv: Uint8Array<ArrayBuffer>,
   plaintext: Uint8Array<ArrayBuffer>,
   iterations = PBKDF2_ITERATIONS
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const subtle = getSubtle();
   const { subtleKey, bytes } = await deriveYrjKey(password, salt, iterations, subtle);
   if (subtle && subtleKey) {
     const cipher = await subtle.encrypt({ name: 'AES-GCM', iv }, subtleKey, plaintext);
     return new Uint8Array(cipher);
   }
-  return aesGcmEncrypt(bytes!, iv, plaintext);
+  return aesGcmEncrypt(bytes!, iv, plaintext) as Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * 用一把已经派生/随机得到的原始密钥做 AES-256-GCM 加密。
+ * 服务器档案信封里用它加密「数据密钥」本身（口令与恢复代码各自包裹同一把 DEK）。
+ */
+export async function gcmEncryptRaw(
+  key: Uint8Array<ArrayBuffer>,
+  iv: Uint8Array<ArrayBuffer>,
+  plaintext: Uint8Array<ArrayBuffer>
+): Promise<Uint8Array<ArrayBuffer>> {
+  const subtle = getSubtle();
+  if (subtle) {
+    const cryptoKey = await subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
+    return new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, cryptoKey, plaintext));
+  }
+  return aesGcmEncrypt(key, iv, plaintext) as Uint8Array<ArrayBuffer>;
+}
+
+/** 原始密钥解密，认证失败时抛出异常 */
+export async function gcmDecryptRaw(
+  key: Uint8Array<ArrayBuffer>,
+  iv: Uint8Array<ArrayBuffer>,
+  cipherWithTag: Uint8Array<ArrayBuffer>
+): Promise<Uint8Array<ArrayBuffer>> {
+  const subtle = getSubtle();
+  if (subtle) {
+    const cryptoKey = await subtle.importKey('raw', key, 'AES-GCM', false, ['decrypt']);
+    return new Uint8Array(await subtle.decrypt({ name: 'AES-GCM', iv }, cryptoKey, cipherWithTag));
+  }
+  return aesGcmDecrypt(key, iv, cipherWithTag) as Uint8Array<ArrayBuffer>;
 }
 
 /** PBKDF2 + AES-256-GCM 解密，认证失败时抛出异常 */
@@ -403,12 +434,12 @@ export async function yrjDecryptGcm(
   iv: Uint8Array<ArrayBuffer>,
   cipherWithTag: Uint8Array<ArrayBuffer>,
   iterations = PBKDF2_ITERATIONS
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const subtle = getSubtle();
   const { subtleKey, bytes } = await deriveYrjKey(password, salt, iterations, subtle);
   if (subtle && subtleKey) {
     const plain = await subtle.decrypt({ name: 'AES-GCM', iv }, subtleKey, cipherWithTag);
     return new Uint8Array(plain);
   }
-  return aesGcmDecrypt(bytes!, iv, cipherWithTag);
+  return aesGcmDecrypt(bytes!, iv, cipherWithTag) as Uint8Array<ArrayBuffer>;
 }

@@ -29,8 +29,16 @@ import {
 } from '../utils/tauri';
 import { rebaseMediaPathsToWorkspace } from '../utils/projectPortable';
 import { recordAuditLog } from '../utils/auditLog';
-import { createServerProjectDir, resealServerArchive, type ServerTarget } from '../utils/serverViewer';
-import { archivePassword, forgetArchivePassword, rememberArchivePassword } from '../utils/archiveCrypto';
+import { createServerProjectDir, resealServerArchive, rotateArchiveRecoveryCode, type ServerTarget } from '../utils/serverViewer';
+import {
+  archivePassword,
+  archiveRecoveryCode,
+  forgetArchivePassword,
+  forgetArchiveRecoveryCode,
+  generateRecoveryCode,
+  rememberArchivePassword,
+  rememberArchiveRecoveryCode,
+} from '../utils/archiveCrypto';
 import { saveRecentProjectsList } from '../utils/appSettings';
 import { migrateProjectData, type MigrationReport } from '../utils/dataMigration';
 import {
@@ -193,6 +201,7 @@ function writeAudit(
     serverTarget: targetOverride !== undefined ? targetOverride : s.serverTarget,
     workspacePath: s.currentFilePath,
     familyName: s.project?.meta.familyName,
+    requireEncryption: !!s.project?.meta.viewPasswordHash,
   });
 }
 
@@ -365,7 +374,17 @@ interface FamilyStore {
   updateMeta: (updates: Partial<FamilyMeta>) => void;
   changeProjectPassword: (newPassword: string | null) => Promise<void>;
   /** 设置只读密码：网页端打开家谱时校验；传 null 取消 */
-  changeViewPassword: (newPassword: string | null, oldPassword?: string) => Promise<void>;
+  changeViewPassword: (
+    newPassword: string | null,
+    oldPassword?: string,
+    recoveryInput?: string
+  ) => Promise<string | null>;
+  /** 记下本机的恢复代码（校验通过才生效） */
+  adoptRecoveryCode: (code: string) => Promise<boolean>;
+  /** 换一把恢复代码，返回新代码 */
+  regenerateRecoveryCode: () => Promise<string | null>;
+  /** 恢复代码是一次性的：用掉后立刻换一把新的，返回新代码 */
+  consumeRecoveryCode: () => Promise<string | null>;
 
   // 人员操作
   addPerson: (personData?: Partial<Person>) => string;
@@ -1061,20 +1080,43 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     writeAudit(get, action, content);
   },
 
-  changeViewPassword: async (newPassword: string | null, oldPassword?: string) => {
+  changeViewPassword: async (
+    newPassword: string | null,
+    oldPassword?: string,
+    recoveryInput?: string
+  ): Promise<string | null> => {
     const { project, currentProjectId, serverTarget } = get();
-    if (!project || !currentProjectId) return;
+    if (!project || !currentProjectId) return null;
 
     const hadViewPassword = !!project.meta.viewPasswordHash;
     const viewPasswordHash = newPassword ? await sha256(newPassword) : undefined;
+    // 本次要展示给用户的恢复代码（服务器档案才有）
+    let recoveryShown: string | null = null;
 
     // 只读密码即服务器档案的解密口令：口令一换，服务器上已有的工程数据、历史版本、
     // 操作日志必须同步换钥，否则新口令解不开旧密文。换钥失败就整体中止，不改哈希。
     if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
       const current = archivePassword(serverTarget.name) || oldPassword || '';
-      await resealServerArchive(serverTarget, current, newPassword);
-      if (!newPassword) forgetArchivePassword(serverTarget.name);
-      else rememberArchivePassword(serverTarget.name, newPassword);
+      // 恢复代码：优先用本机已知的；本机没有且用户填了就用填的；都没有就临时生成一把
+      let effective = archiveRecoveryCode(serverTarget.name);
+      let generated = '';
+      if (newPassword && !effective) {
+        if (recoveryInput && recoveryInput.trim()) {
+          effective = recoveryInput.trim();
+        } else {
+          generated = generateRecoveryCode();
+          effective = generated;
+        }
+      }
+      await resealServerArchive(serverTarget, current, newPassword, effective || undefined, !!generated);
+      if (generated) rememberArchiveRecoveryCode(serverTarget.name, generated);
+      if (!newPassword) {
+        forgetArchivePassword(serverTarget.name);
+        forgetArchiveRecoveryCode(serverTarget.name);
+      } else {
+        rememberArchivePassword(serverTarget.name, newPassword);
+      }
+      recoveryShown = newPassword ? effective || null : null;
     }
 
     const updatedProject = {
@@ -1095,6 +1137,37 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       ? `${hadViewPassword ? '修改' : '设置'}家谱「${updatedProject.meta.familyName}」的只读密码`
       : `取消家谱「${updatedProject.meta.familyName}」的只读密码`;
     writeAudit(get, action, content);
+
+    return recoveryShown;
+  },
+
+  /** 记下这个档案的恢复代码（本机保存），返回是否校验通过 */
+  adoptRecoveryCode: async (code: string): Promise<boolean> => {
+    const { serverTarget } = get();
+    if (!serverTarget || serverTarget.kind !== 'dir') return false;
+    const trimmed = (code || '').trim();
+    if (!trimmed) return false;
+    const { adoptArchiveRecoveryCode } = await import('../utils/serverViewer');
+    return adoptArchiveRecoveryCode(serverTarget.name, trimmed);
+  },
+
+  /** 换一把恢复代码：当前档案改认新代码，旧代码对当前档案失效 */
+  regenerateRecoveryCode: async (): Promise<string | null> => {
+    const { serverTarget } = get();
+    if (!serverTarget || serverTarget.kind !== 'dir') return null;
+    const code = generateRecoveryCode();
+    await rotateArchiveRecoveryCode(serverTarget.name, code);
+    return code;
+  },
+
+  /** 恢复代码只能用一次：用掉就换一把新的，旧的从此对当前档案失效 */
+  consumeRecoveryCode: async (): Promise<string | null> => {
+    const { serverTarget } = get();
+    if (!serverTarget || serverTarget.kind !== 'dir') return null;
+    const used = archiveRecoveryCode(serverTarget.name);
+    const code = generateRecoveryCode();
+    await rotateArchiveRecoveryCode(serverTarget.name, code, [used].filter(Boolean));
+    return code;
   },
 
   // ==================== 人员操作 ====================

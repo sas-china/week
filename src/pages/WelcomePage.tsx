@@ -84,7 +84,12 @@ export default function WelcomePage() {
   const [viewerLoadingName, setViewerLoadingName] = useState('');
   const [pendingServerEntry, setPendingServerEntry] = useState<ServerProjectEntry | null>(null);
   const [serverUnlockPassword, setServerUnlockPassword] = useState('');
+  // 解锁方式：密码，或忘记密码时改用恢复代码（只读浏览）
+  const [unlockMode, setUnlockMode] = useState<'password' | 'recovery'>('password');
   const [serverUnlockError, setServerUnlockError] = useState('');
+  // 恢复代码用掉后自动换发的新代码：先让用户抄下来，再进入家谱
+  const [freshRecovery, setFreshRecovery] = useState<{ code: string; title: string; name: string } | null>(null);
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
 
   // 网页查看器：历史版本弹窗（最近一次修改 / 前一天 / 前一周 / 前一个月 / 前一年）
   const [historyEntry, setHistoryEntry] = useState<ServerProjectEntry | null>(null);
@@ -216,13 +221,18 @@ export default function WelcomePage() {
       void recordAuditLog(
         '打开家谱',
         `自动打开服务器${latest.kind === 'dir' ? '文件夹档案' : '档案'}「${latest.fileName}」`,
-        { serverTarget: { kind: latest.kind, name: latest.fileName }, familyName: serverProject.meta.familyName }
+        {
+          serverTarget: { kind: latest.kind, name: latest.fileName },
+          familyName: serverProject.meta.familyName,
+          requireEncryption: !!serverProject.meta.viewPasswordHash,
+        }
       );
       navigate('/tree');
     } catch (e: any) {
       if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
         // 加密档案：停留在首页并弹出密码框
         setPendingServerEntry(latest);
+        setUnlockMode('password');
       }
       // 其它错误静默处理，停在列表页供用户手动点击
     } finally {
@@ -234,7 +244,7 @@ export default function WelcomePage() {
   const openServerEntry = async (entry: ServerProjectEntry, pwd?: string) => {
     setViewerLoadingName(entry.title);
     try {
-      const { project: serverProject, unlock } = await loadServerProject(entry, pwd);
+      const { project: serverProject, unlock, viaRecovery, usedSecret } = await loadServerProject(entry, pwd);
       await importProjectFromJSON(serverProject);
       // 记录服务器保存目标与解密密码（加密档案保存时沿用同一密码）
       setServerTarget({ kind: entry.kind, name: entry.fileName });
@@ -245,20 +255,48 @@ export default function WelcomePage() {
       setServerUnlockError('');
       void recordAuditLog(
         '打开家谱',
-        `从服务器档案列表打开${entry.kind === 'dir' ? '文件夹档案' : '档案'}「${entry.fileName}」${pwd ? '，已输入访问密码' : ''}`,
-        { serverTarget: { kind: entry.kind, name: entry.fileName }, familyName: serverProject.meta.familyName }
+        `从服务器档案列表打开${entry.kind === 'dir' ? '文件夹档案' : '档案'}「${entry.fileName}」${
+          viaRecovery ? '，用恢复代码打开' : pwd ? '，已输入访问密码' : ''
+        }`,
+        {
+          serverTarget: { kind: entry.kind, name: entry.fileName },
+          familyName: serverProject.meta.familyName,
+          requireEncryption: !!serverProject.meta.viewPasswordHash,
+        }
       );
+      // 恢复代码只能用一次：用户亲手输入的那把用掉后，服务器立刻换发一把新的，
+      // 并先把新代码给用户抄下来。本机自动用已存代码打开的不换（否则每次打开都在换码）。
+      const typedRecovery = viaRecovery && !!pwd && !!usedSecret && usedSecret.trim() === pwd.trim();
+      if (typedRecovery) {
+        const fresh = await consumeRecoveryOnce();
+        if (fresh) {
+          setFreshRecovery({ code: fresh, title: entry.title, name: entry.fileName });
+          return;
+        }
+      }
       navigate('/tree');
     } catch (e: any) {
       if (e?.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
         setPendingServerEntry(entry);
         setServerUnlockError(pwd ? '密码错误，请重新输入' : '');
         setServerUnlockPassword('');
+        setUnlockMode('password');
       } else {
         showCustomAlert(`打开家谱失败：${e?.message || e}`);
       }
     } finally {
       setViewerLoadingName('');
+    }
+  };
+
+  /** 用掉恢复代码后向服务器换发一把新的，返回新代码 */
+  const consumeRecoveryOnce = async (): Promise<string | null> => {
+    try {
+      const code = await useFamilyStore.getState().consumeRecoveryCode();
+      return code || null;
+    } catch (e) {
+      console.warn('更换恢复代码失败：', e);
+      return null;
     }
   };
 
@@ -352,7 +390,11 @@ export default function WelcomePage() {
       void recordAuditLog(
         '预览历史版本',
         `只读预览家谱「${project.meta.familyName}」的历史版本「${slot.label}」（${versionTime}）`,
-        { serverTarget: { kind: 'dir', name: dirName }, familyName: project.meta.familyName }
+        {
+          serverTarget: { kind: 'dir', name: dirName },
+          familyName: project.meta.familyName,
+          requireEncryption: !!project.meta.viewPasswordHash,
+        }
       );
       navigate('/tree');
     } catch (e: any) {
@@ -396,7 +438,11 @@ export default function WelcomePage() {
       void recordAuditLog(
         '导入 GEDCOM',
         `导入 GEDCOM 文件「${file.name}」为新家谱「${project.meta.familyName}」${target ? `，保存至服务器目录 ${target.name}` : ''}`,
-        { serverTarget: target, familyName: project.meta.familyName }
+        {
+          serverTarget: target,
+          familyName: project.meta.familyName,
+          requireEncryption: !!project.meta.viewPasswordHash,
+        }
       );
       navigate('/tree');
     } catch (e: any) {
@@ -425,7 +471,11 @@ export default function WelcomePage() {
     void recordAuditLog(
       '导入 YRJ 档案',
       `导入 YRJ 档案「${fileName}」为家谱「${project.meta.familyName}」${target ? `，展开保存至服务器目录 ${target.name}` : ''}${pwd ? '（已输入密码解密）' : ''}`,
-      { serverTarget: target, familyName: project.meta.familyName }
+      {
+        serverTarget: target,
+        familyName: project.meta.familyName,
+        requireEncryption: !!project.meta.viewPasswordHash,
+      }
     );
     navigate('/tree');
   };
@@ -1222,14 +1272,19 @@ export default function WelcomePage() {
             </div>
             <div className="modal-body">
               <div className="form-group">
-                <label className="form-label">家谱「{pendingServerEntry.title}」已设置访问密码，请输入密码：</label>
+                <label className="form-label">
+                  {unlockMode === 'recovery'
+                    ? `家谱「${pendingServerEntry.title}」：请输入恢复代码`
+                    : `家谱「${pendingServerEntry.title}」已设置访问密码，请输入密码：`}
+                </label>
                 <input
-                  type="password"
+                  type={unlockMode === 'recovery' ? 'text' : 'password'}
                   className="form-input"
-                  placeholder="访问密码"
+                  placeholder={unlockMode === 'recovery' ? 'XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX' : '访问密码'}
                   value={serverUnlockPassword}
                   onChange={(e) => setServerUnlockPassword(e.target.value)}
                   autoFocus
+                  spellCheck={false}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && serverUnlockPassword.trim()) {
                       openServerEntry(pendingServerEntry, serverUnlockPassword.trim());
@@ -1237,7 +1292,42 @@ export default function WelcomePage() {
                   }}
                 />
                 <div className="form-hint" style={{ marginTop: '8px' }}>
-                  只读密码：仅可浏览家谱；编辑密码：可直接进入编辑模式。
+                  {unlockMode === 'recovery' ? (
+                    <>
+                      恢复代码可以代替只读密码打开家谱，但只能浏览、不能编辑。
+                      <br />
+                      恢复代码只能用一次：用掉之后服务器会自动换发一把新的，请把新代码保存好。
+                    </>
+                  ) : (
+                    <>只读密码：仅可浏览家谱；编辑密码：可直接进入编辑模式。</>
+                  )}
+                </div>
+                <div className="form-hint" style={{ marginTop: '8px' }}>
+                  {unlockMode === 'recovery' ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => {
+                        setUnlockMode('password');
+                        setServerUnlockPassword('');
+                        setServerUnlockError('');
+                      }}
+                    >
+                      改用密码解锁
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => {
+                        setUnlockMode('recovery');
+                        setServerUnlockPassword('');
+                        setServerUnlockError('');
+                      }}
+                    >
+                      忘记密码？用恢复代码解锁
+                    </button>
+                  )}
                 </div>
                 {serverUnlockError && (
                   <div className="form-hint" style={{ color: 'red', marginTop: '8px' }}>
@@ -1263,6 +1353,63 @@ export default function WelcomePage() {
                 onClick={() => openServerEntry(pendingServerEntry, serverUnlockPassword.trim())}
               >
                 确定解锁
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 恢复代码用掉后换发的新代码：先抄下来再进入家谱 */}
+      {freshRecovery && (
+        <div className="modal-overlay">
+          <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>请保存新的恢复代码</h3>
+            </div>
+            <div className="modal-body">
+              <div className="form-hint" style={{ marginBottom: '4px' }}>
+                刚才那把恢复代码只能用一次，已经失效。服务器上的档案已经换了一把新的恢复代码，
+                请立即抄写或打印一份离线保存，不要和家谱数据放在一起。
+              </div>
+              <div className="recovery-print-area">
+                <div className="recovery-code-value">{freshRecovery.code}</div>
+                <p className="recovery-print-note">
+                  家谱：{freshRecovery.title}
+                  <br />
+                  档案目录：{freshRecovery.name}
+                  <br />
+                  请离线保存，不要与家谱数据放在一起。
+                </p>
+              </div>
+              {recoveryCopied && (
+                <div className="form-hint" style={{ color: 'var(--color-success, #16a34a)' }}>
+                  已复制到剪贴板
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn btn-bordered"
+                onClick={() => {
+                  navigator.clipboard
+                    ?.writeText(freshRecovery.code)
+                    .then(() => setRecoveryCopied(true))
+                    .catch(() => setRecoveryCopied(false));
+                }}
+              >
+                复制
+              </button>
+              <button className="btn btn-secondary" onClick={() => window.print()}>
+                打印
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  setFreshRecovery(null);
+                  setRecoveryCopied(false);
+                  navigate('/tree');
+                }}
+              >
+                我已保存，进入家谱
               </button>
             </div>
           </div>

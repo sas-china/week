@@ -222,6 +222,7 @@ export default function MainLayout() {
         serverTarget,
         workspacePath: currentFilePath,
         familyName: project.meta.familyName,
+        requireEncryption: !!project.meta.viewPasswordHash,
       });
     } finally {
       setUnlocking(false);
@@ -237,6 +238,7 @@ export default function MainLayout() {
         serverTarget,
         workspacePath: currentFilePath,
         familyName: project?.meta.familyName,
+        requireEncryption: !!project?.meta.viewPasswordHash,
       };
       try {
         await flushPendingSave();
@@ -310,7 +312,11 @@ export default function MainLayout() {
       void recordAuditLog(
         '恢复历史版本',
         `将家谱「${restored.meta.familyName}」恢复到历史版本「${preview.slotLabel}」（${versionTime}）`,
-        { serverTarget: { kind: 'dir', name: preview.dirName }, familyName: restored.meta.familyName }
+        {
+          serverTarget: { kind: 'dir', name: preview.dirName },
+          familyName: restored.meta.familyName,
+          requireEncryption: !!restored.meta.viewPasswordHash,
+        }
       );
       notify(
         locked

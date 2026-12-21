@@ -768,3 +768,52 @@ html.near-scrollbar::-webkit-scrollbar-thumb {
     padding: var(--space-10) var(--space-5);
   }
 }
+
+/* ==================== 恢复代码（全局：首页换发与设置页共用） ==================== */
+
+.recovery-code-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 20px;
+  line-height: 1.6;
+  letter-spacing: 2px;
+  word-break: break-all;
+  padding: 14px 16px;
+  margin: 12px 0;
+  border: 1px dashed var(--color-border, #d0d4da);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-input, #f6f7f9);
+  text-align: center;
+  user-select: all;
+}
+
+.recovery-print-note {
+  font-size: 13px;
+  color: var(--color-text-secondary, #6b7280);
+  line-height: 1.7;
+  margin: 0;
+}
+
+/* 打印：屏幕上隐藏整页，只留恢复代码 */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+  .recovery-print-area,
+  .recovery-print-area * {
+    visibility: visible !important;
+  }
+  .recovery-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 24px;
+    color: #000;
+    background: #fff;
+  }
+  .recovery-code-value {
+    color: #000;
+    background: #fff;
+    border-color: #000;
+  }
+}
