@@ -1,6 +1,12 @@
 # 谱脉
 
 
+## 界面预览
+
+![首页](./docs/readme-home.png)
+
+![家谱树](./docs/readme-family-tree.png)
+
 这是一款现代化的家谱管理桌面应用，基于 Tauri v2 + React 构建，支持人员档案管理、家族树可视化、农历转换等功能。数据保存在本地，并可通过 WebDAV 在多设备间同步家谱。
 
 ## 关于本项目
