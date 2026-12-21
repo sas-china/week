@@ -15,7 +15,7 @@ import { getOperatorName } from './appPrefs';
 import { isTauri, convertLocalSrc, writeBinaryFile } from './tauri';
 import { bytesToBase64 } from './yrjBrowser';
 import { fetchArchiveBytes } from './serverViewer';
-import { archivePassword, archiveRecoveryCode, isSealed, sealBytes } from './archiveCrypto';
+import { archivePassword, isDualKeySealed, isSealed, resealSealedBytes, sealBytes } from './archiveCrypto';
 
 export const AUDIT_LOG_LIMIT = 3000;
 export const AUDIT_LOG_UPDATED_EVENT = 'week:audit-log-updated';
@@ -271,15 +271,15 @@ async function readEntries(storage: LogStorage): Promise<AuditLogEntry[]> {
   return readLocal(storage);
 }
 
-/** 服务器上现有的日志是不是密文（避免没口令时把明文写回密文档案旁边） */
-async function serverLogSealed(url?: string): Promise<boolean> {
-  if (!url) return false;
+/** 取服务器上现有的日志文件（读不到就当没有） */
+async function fetchServerLogBytes(url?: string): Promise<Uint8Array | null> {
+  if (!url) return null;
   try {
     const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) return false;
-    return isSealed(new Uint8Array(await res.arrayBuffer()));
+    if (!res.ok) return null;
+    return new Uint8Array(await res.arrayBuffer());
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -292,8 +292,9 @@ async function writeEntries(
     const text = JSON.stringify(payload, null, 2);
     // 本机存有该档案的解密口令即说明档案是密文的，日志一起密封，别留明文尾巴
     const vault = storage.targetName ? archivePassword(storage.targetName) : '';
+    const existing = await fetchServerLogBytes(storage.url);
     if (!vault && storage.targetName) {
-      const existingSealed = await serverLogSealed(storage.url);
+      const existingSealed = !!existing && isSealed(existing);
       if (existingSealed || requireEncryption) {
         // 档案要求加密而本机没有口令（例如用恢复代码打开的只读会话）：
         // 宁可不写服务器日志，也不能在密文档案旁边留一份明文日志
@@ -302,15 +303,30 @@ async function writeEntries(
         return;
       }
     }
-    const body: BlobPart =
-      vault && storage.targetName
-        ? (await sealBytes(
+    let body: BlobPart = text;
+    if (vault && storage.targetName) {
+      const plain = new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>;
+      if (existing && isDualKeySealed(existing)) {
+        // 沿用旧日志的 DEK：口令包裹保持有效，blobB（恢复代码包裹）原样保留——
+        // 恢复代码不在本机，另起新 DEK 会把这条恢复通道弄丢
+        try {
+          body = (await resealSealedBytes(
             storage.targetName,
-            new TextEncoder().encode(text) as Uint8Array<ArrayBuffer>,
+            existing as Uint8Array<ArrayBuffer>,
+            plain,
             vault,
-            storage.targetName ? archiveRecoveryCode(storage.targetName) || undefined : undefined
-          )) as unknown as BlobPart
-        : text;
+            [vault],
+            undefined,
+            false,
+            true
+          )) as unknown as BlobPart;
+        } catch {
+          body = (await sealBytes(storage.targetName, plain, vault)) as unknown as BlobPart;
+        }
+      } else {
+        body = (await sealBytes(storage.targetName, plain, vault)) as unknown as BlobPart;
+      }
+    }
     const res = await fetch(storage.url as string, {
       method: 'PUT',
       headers: { 'Content-Type': vault ? 'application/octet-stream' : 'application/json' },

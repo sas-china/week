@@ -31,8 +31,8 @@ import { subscribeSettings } from '../utils/appSettings';
 import { checkForUpdate } from '../utils/updateChecker';
 import { useUpdateStore } from '../store/updateStore';
 import { createAnonymizedExport, sha256 } from '../utils';
-import { archiveRecoveryCode } from '../utils/archiveCrypto';
 import { verifyArchiveRecoveryCode } from '../utils/serverViewer';
+import RecoveryPrintPortal from '../components/RecoveryPrintPortal';
 import './SettingsPage.css';
 
 type SettingsTab = 'basic' | 'advanced';
@@ -46,8 +46,6 @@ export default function SettingsPage() {
     updateMeta,
     changeProjectPassword,
     changeViewPassword,
-    adoptRecoveryCode,
-    regenerateRecoveryCode,
     isAnonymized,
     toggleAnonymization,
     currentFilePath,
@@ -82,14 +80,10 @@ export default function SettingsPage() {
   const [showViewPasswordSection, setShowViewPasswordSection] = useState(false);
   // 通过身份校验时输入的口令，用于换解密口令时重新密封服务器数据
   const ownerPasswordRef = useRef('');
-  // 恢复代码：设置只读密码后生成并展示；也可在本机输入已有的恢复代码
-  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
-  const [recoveryKeepInput, setRecoveryKeepInput] = useState('');
-  const [recoveryCodeError, setRecoveryCodeError] = useState('');
-  const [recoveryCodeModal, setRecoveryCodeModal] = useState<{
-    code: string;
-    isNew: boolean;
-  } | null>(null);
+  // 身份校验时若输入的是恢复代码：换解密口令时用它解开旧密文（本机不保存恢复代码）
+  const recoveryProofRef = useRef('');
+  // 首次设置只读密码时生成的恢复代码：只展示这一次，之后不再可见
+  const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ code: string } | null>(null);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
@@ -373,7 +367,10 @@ export default function SettingsPage() {
   const verifyRecoveryIdentity = async (input: string) => {
     if (!recoveryTarget || !input) return false;
     const ok = await verifyArchiveRecoveryCode(recoveryTarget, input);
-    if (ok) ownerPasswordRef.current = '';
+    if (ok) {
+      ownerPasswordRef.current = '';
+      recoveryProofRef.current = input;
+    }
     return ok;
   };
 
@@ -390,6 +387,7 @@ export default function SettingsPage() {
       }
       // 记下这次验证通过的口令：换解密口令时要用它把服务器上的密文重新密封
       ownerPasswordRef.current = input;
+      recoveryProofRef.current = '';
       return true;
     }
     if (project.meta.viewPasswordHash) {
@@ -397,15 +395,18 @@ export default function SettingsPage() {
         return await verifyRecoveryIdentity(input);
       }
       ownerPasswordRef.current = input;
+      recoveryProofRef.current = '';
       return true;
     }
     ownerPasswordRef.current = input;
+    recoveryProofRef.current = '';
     return true;
   };
 
   const handleStartChangeViewPassword = () => {
     if (blockedByLock()) return;
     ownerPasswordRef.current = '';
+    recoveryProofRef.current = '';
     if (!project.meta.viewPasswordHash) {
       setShowViewPasswordSection(true);
       return;
@@ -450,7 +451,7 @@ export default function SettingsPage() {
       const code = await changeViewPassword(
         viewPassword,
         ownerPasswordRef.current,
-        recoveryKeepInput.trim() || undefined
+        recoveryProofRef.current || undefined
       );
       showToast(
         !isTauri() && serverTarget?.kind === 'dir'
@@ -460,13 +461,8 @@ export default function SettingsPage() {
       );
       setViewPassword('');
       setConfirmViewPassword('');
-      setRecoveryCodeInput('');
-      setRecoveryKeepInput('');
       setShowViewPasswordSection(false);
-      if (code) {
-        refreshLocalRecovery();
-        setRecoveryCodeModal({ code, isNew: true });
-      }
+      if (code) setRecoveryCodeModal({ code });
     } catch (err) {
       setMessage({ text: err instanceof Error ? err.message : '只读密码设置失败，请重试', type: 'error' });
     }
@@ -474,6 +470,8 @@ export default function SettingsPage() {
 
   const handleRemoveViewPassword = () => {
     if (blockedByLock()) return;
+    ownerPasswordRef.current = '';
+    recoveryProofRef.current = '';
     setDialogPassword('');
     setDialogPasswordError('');
     setDialog({
@@ -500,15 +498,7 @@ export default function SettingsPage() {
     });
   };
 
-  // -------------------- 恢复代码 --------------------
-
-  const [localRecovery, setLocalRecovery] = useState(() => archiveRecoveryCode(recoveryTarget));
-
-  useEffect(() => {
-    setLocalRecovery(archiveRecoveryCode(recoveryTarget));
-  }, [recoveryTarget, recoveryCodeModal]);
-
-  const refreshLocalRecovery = () => setLocalRecovery(archiveRecoveryCode(recoveryTarget));
+  // -------------------- 恢复代码（首次设置时只展示一次） --------------------
 
   const handleCopyRecovery = async (code: string) => {
     try {
@@ -521,56 +511,6 @@ export default function SettingsPage() {
 
   const handlePrintRecovery = () => {
     window.print();
-  };
-
-  const handleAdoptRecovery = async () => {
-    const code = recoveryCodeInput.trim();
-    if (!code) {
-      setRecoveryCodeError('请输入恢复代码');
-      return;
-    }
-    setRecoveryCodeError('');
-    try {
-      const ok = await adoptRecoveryCode(code);
-      if (!ok) {
-        setRecoveryCodeError('恢复代码不正确，无法解开服务器上的家谱');
-        return;
-      }
-      setRecoveryCodeInput('');
-      refreshLocalRecovery();
-      showToast('恢复代码已保存到本机', 'success');
-    } catch (err) {
-      setRecoveryCodeError(err instanceof Error ? err.message : '校验失败，请重试');
-    }
-  };
-
-  const handleRegenerateRecovery = () => {
-    setDialogPassword('');
-    setDialogPasswordError('');
-    setDialog({
-      show: true,
-      title: '更换恢复代码',
-      message:
-        '更换后会生成一把新的恢复代码。当前档案从此只认新代码，旧的恢复代码仅对以前的历史版本仍然有效。' +
-        '请输入编辑密码（或只读密码 / 恢复代码）确认身份后继续。',
-      requirePassword: true,
-      confirmText: '生成新的恢复代码',
-      onConfirm: async (pswd?: string) => {
-        if (!(await verifyOwnerPassword(pswd))) {
-          setDialogPasswordError('密码错误，请重试');
-          return false;
-        }
-        try {
-          const code = await regenerateRecoveryCode();
-          refreshLocalRecovery();
-          setRecoveryCodeModal({ code: code || '', isNew: true });
-          return true;
-        } catch (err) {
-          setDialogPasswordError(err instanceof Error ? err.message : '操作失败，请重试');
-          return false;
-        }
-      },
-    });
   };
 
   // -------------------- 导出脱敏数据 --------------------
@@ -750,24 +690,21 @@ export default function SettingsPage() {
       )}
 
       {recoveryCodeModal && (
-        <div className="custom-dialog-overlay" onClick={() => setRecoveryCodeModal(null)}>
-          <div
-            className="custom-dialog-box"
-            style={{ position: 'relative', overflow: 'hidden' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="custom-dialog-header">
-              <span className="custom-dialog-icon">🧾</span>
-              <span className="custom-dialog-title">
-                {recoveryCodeModal.isNew ? '请保存你的恢复代码' : '恢复代码'}
-              </span>
-            </div>
-            <div className="custom-dialog-message">
-              {recoveryCodeModal.isNew
-                ? '只读密码一旦忘记就无法找回。下面的恢复代码可以在网页端代替密码打开这个家谱——请立即抄写或打印一份离线保存，不要和家谱数据放在一起。'
-                : '这是本机保存的恢复代码，可以在网页端代替只读密码打开这个家谱。请另外抄写或打印一份离线保存。'}
-            </div>
-            <div className="recovery-print-area">
+        <>
+          <div className="custom-dialog-overlay" onClick={() => setRecoveryCodeModal(null)}>
+            <div
+              className="custom-dialog-box"
+              style={{ position: 'relative', overflow: 'hidden' }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="custom-dialog-header">
+                <span className="custom-dialog-icon">🧾</span>
+                <span className="custom-dialog-title">请保存你的恢复代码</span>
+              </div>
+              <div className="custom-dialog-message">
+                只读密码一旦忘记就无法找回。下面的恢复代码可以在网页端代替密码打开这个家谱——请立即抄写或打印一份离线保存，不要和家谱数据放在一起。
+                它只在这一次显示，之后不能再次查看或修改，也不会保存在这台设备上。
+              </div>
               <div className="recovery-code-value">{recoveryCodeModal.code}</div>
               <p className="recovery-print-note">
                 家谱：{project?.meta.familyName || ''}
@@ -775,23 +712,28 @@ export default function SettingsPage() {
                 <br />
                 请离线保存，不要与家谱数据放在一起。
               </p>
-            </div>
-            <div className="custom-dialog-buttons">
-              <button className="btn btn-secondary btn-sm" onClick={() => setRecoveryCodeModal(null)}>
-                关闭
-              </button>
-              <button
-                className="btn btn-bordered btn-sm"
-                onClick={() => handleCopyRecovery(recoveryCodeModal.code)}
-              >
-                复制
-              </button>
-              <button className="btn btn-primary btn-sm" onClick={handlePrintRecovery}>
-                打印
-              </button>
+              <div className="custom-dialog-buttons">
+                <button className="btn btn-secondary btn-sm" onClick={() => setRecoveryCodeModal(null)}>
+                  关闭
+                </button>
+                <button
+                  className="btn btn-bordered btn-sm"
+                  onClick={() => handleCopyRecovery(recoveryCodeModal.code)}
+                >
+                  复制
+                </button>
+                <button className="btn btn-primary btn-sm" onClick={handlePrintRecovery}>
+                  打印
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+          <RecoveryPrintPortal
+            code={recoveryCodeModal.code}
+            familyName={project?.meta.familyName}
+            archiveName={recoveryTarget}
+          />
+        </>
       )}
 
       {/* ---- 页面主体顶部 ---- */}
@@ -1048,7 +990,7 @@ export default function SettingsPage() {
                           <p>
                             {isTauri() || serverTarget?.kind !== 'dir'
                               ? '打开本家谱需要输入密码：只读密码仅可浏览，编辑密码可直接编辑。'
-                              : '打开本家谱必须输入此密码：家谱文字、历史版本与操作日志已用它加密保存在服务器，忘记后无法找回；编辑密码仍单独校验。'}
+                              : '打开本家谱必须输入此密码：家谱文字、历史版本与操作日志已用它加密保存在服务器。忘记后可用首次设置时生成的恢复代码打开（只读浏览，不保存在本机）；修改只读密码不会改变恢复代码。'}
                           </p>
                         </div>
                         <div className="password-actions-row" style={{ marginLeft: 'auto', display: 'flex', gap: '8px', flexShrink: 0 }}>
@@ -1091,97 +1033,6 @@ export default function SettingsPage() {
                     )}
                   </div>
 
-                  {/* 恢复代码：只读密码（解密口令）的兜底找回手段 */}
-                  {recoveryTarget && project.meta.viewPasswordHash && (
-                    <div className="password-status-bar" style={{ marginTop: '12px' }}>
-                      <div className="status-container clear">
-                        <span className="status-icon">🧾</span>
-                        <div className="status-text">
-                          <strong>恢复代码</strong>
-                          <p>
-                            {localRecovery
-                              ? '本机保存着这个家谱的恢复代码：只读密码万一忘了，可以在网页端用它代替密码打开家谱。请另外抄写或打印一份离线保存。'
-                              : '本机没有这个家谱的恢复代码。可以输入纸质备份上的那串；也可以生成一把新的（新代码会让旧代码对当前档案失效）。'}
-                          </p>
-                        </div>
-                        <div
-                          className="password-actions-row"
-                          style={{ marginLeft: 'auto', display: 'flex', gap: '8px', flexShrink: 0, flexWrap: 'wrap' }}
-                        >
-                          {localRecovery ? (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                onClick={() => setRecoveryCodeModal({ code: localRecovery, isNew: false })}
-                              >
-                                查看恢复代码
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                onClick={() => handleCopyRecovery(localRecovery)}
-                              >
-                                复制
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost"
-                                onClick={handlePrintRecovery}
-                              >
-                                打印
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-sm btn-ghost danger-text-hover"
-                                onClick={handleRegenerateRecovery}
-                              >
-                                换一把
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-ghost"
-                              onClick={handleRegenerateRecovery}
-                            >
-                              生成恢复代码
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      {!localRecovery && (
-                        <div
-                          className="password-inputs-area"
-                          style={{ marginTop: '10px', padding: '12px', background: 'var(--color-bg-input)', borderRadius: 'var(--radius-md)' }}
-                        >
-                          <div className="form-group">
-                            <label className="form-label" htmlFor="recoveryCodeInput">
-                              输入已有的恢复代码
-                            </label>
-                            <input
-                              id="recoveryCodeInput"
-                              type="text"
-                              className="form-input"
-                              value={recoveryCodeInput}
-                              spellCheck={false}
-                              autoComplete="off"
-                              onChange={(e) => {
-                                setRecoveryCodeInput(e.target.value);
-                                setRecoveryCodeError('');
-                              }}
-                              placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX"
-                            />
-                            {recoveryCodeError && <p className="custom-dialog-error">{recoveryCodeError}</p>}
-                          </div>
-                          <button type="button" className="btn btn-bordered btn-sm" onClick={handleAdoptRecovery}>
-                            校验并保存到本机
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   {showViewPasswordSection && (
                     <div className="password-inputs-area" style={{ marginTop: '16px', padding: '16px', background: 'var(--color-bg-input)', borderRadius: 'var(--radius-md)' }}>
                       <div className="password-inputs-row">
@@ -1214,26 +1065,6 @@ export default function SettingsPage() {
                           />
                         </div>
                       </div>
-                      {recoveryTarget && project.meta.viewPasswordHash && !localRecovery && (
-                        <div className="form-group" style={{ marginTop: '12px' }}>
-                          <label className="form-label" htmlFor="recoveryKeepInput">
-                            已有恢复代码（选填）
-                          </label>
-                          <input
-                            id="recoveryKeepInput"
-                            type="text"
-                            className="form-input"
-                            value={recoveryKeepInput}
-                            spellCheck={false}
-                            autoComplete="off"
-                            onChange={(e) => setRecoveryKeepInput(e.target.value)}
-                            placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX"
-                          />
-                          <p className="dev-tool-desc">
-                            这台设备还没有这个家谱的恢复代码：填入纸质备份上的那串可以保留原恢复代码；留空则生成一把新的，原恢复代码对当前档案失效。
-                          </p>
-                        </div>
-                      )}
                       <div className="password-buttons-row">
                         <button
                           type="button"

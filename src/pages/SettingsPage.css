@@ -953,11 +953,3 @@
     font-size: 16px;
   }
 }
-
-/* 恢复代码：等宽显示，点击可选中整串 */
-.recovery-print-note {
-  font-size: 13px;
-  color: var(--color-text-secondary, #6b7280);
-  line-height: 1.7;
-  margin: 0;
-}

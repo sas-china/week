@@ -151,7 +151,7 @@ export async function sealBytes(
   const dek = crypto.getRandomValues(new Uint8Array(DEK_SIZE));
   const blobA = await wrapDek(password, salt, DEFAULT_ITERATIONS, dek);
   const blobB = recoveryCode
-    ? await wrapDek(recoveryCode, salt, DEFAULT_ITERATIONS, dek)
+    ? await wrapDek(canonicalRecovery(recoveryCode), salt, DEFAULT_ITERATIONS, dek)
     : new Uint8Array(0);
   const cipher = await gcmEncryptRaw(dek, iv, plain);
 
@@ -177,7 +177,7 @@ export interface SealedOpenResult {
   bytes: Uint8Array<ArrayBuffer>;
   /** true = 用恢复代码解开的（只能浏览，不能当作口令用于后续加密） */
   viaRecovery: boolean;
-  /** 实际解开文件的那把秘密（口令或恢复代码）；用于把恢复代码记到本机 */
+  /** 实际解开文件的那把秘密（口令或恢复代码） */
   usedSecret?: string;
 }
 
@@ -232,8 +232,8 @@ export async function openSealedBytesWithMeta(
     }
   }
 
-  const recoveryCandidates = [recoveryCode, password].filter((v): v is string => !!v);
-  for (const secret of Array.from(new Set(recoveryCandidates))) {
+  const recoveryCandidates = expandRecoveryKeys([recoveryCode, password].filter((v): v is string => !!v));
+  for (const secret of recoveryCandidates) {
     if (!blobB.length) break;
     try {
       const dek = await unwrapDek(secret, salt, iterations, blobB);
@@ -260,9 +260,10 @@ export async function openSealedBytes(
 /**
  * 换口令时重新密封，但**保留同一把 DEK 与原有的恢复代码包裹**。
  *
- * 这样用户记在纸上的恢复代码在改口令后依然有效——恢复代码包裹的是 DEK，
+ * 这样用户离线保管的恢复代码在改口令后依然有效——恢复代码包裹的是 DEK，
  * DEK 不变，包裹就不变；只有口令包裹（blobA）换成新口令。
- * openKeys 是用来解开当前文件的口令/恢复代码候选。
+ * 恢复代码只在第一次设置时展示一次、本机不保存，所以日常保存不能丢 blobB，
+ * 只能靠带着旧密文走这条「沿用 DEK」的路径。openKeys 是用来解开当前文件的口令/恢复代码候选。
  */
 export async function resealSealedBytes(
   targetName: string,
@@ -293,7 +294,7 @@ export async function resealSealedBytes(
   off += 4;
   const blobB = blobBLen ? sealed.slice(off, off + blobBLen) : new Uint8Array(0);
 
-  const keys = openKeys.filter((k) => !!k);
+  const keys = expandRecoveryKeys(openKeys.filter((k) => !!k));
   let dek: Uint8Array<ArrayBuffer> | null = null;
   for (const key of keys) {
     if (!blobA.length) break;
@@ -323,7 +324,7 @@ export async function resealSealedBytes(
   const blobB2 = !replaceRecovery && blobB.length
     ? blobB
     : recoveryCode
-      ? await wrapDek(recoveryCode, salt, iterations, dek)
+      ? await wrapDek(canonicalRecovery(recoveryCode), salt, iterations, dek)
       : new Uint8Array(0);
   const iv2 = crypto.getRandomValues(new Uint8Array(12));
   const cipher2 = await gcmEncryptRaw(dek, iv2, plain);
@@ -355,15 +356,20 @@ export async function resealSealedBytes(
 
 // ==================== 恢复代码 ====================
 //
-// 形如 XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX（Base32，去掉 I/L/O/U 等易混字符）。
-// 它只在本机保存（localStorage + 内存），服务器上只留下被它包裹的 DEK 密文，
-// 拿到服务器文件的人没有恢复代码也解不开。
+// 形如 XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XX（Crockford 风格 Base32：0-9 与去掉 I/L/O/U 的字母，共 32 个）。
+// 恢复代码只在第一次设置只读密码时生成并展示一次，之后不可查看、不可修改，
+// 也**不保存到本机**：由用户离线保管（抄写/打印），服务器上只留下被它包裹的
+// DEK 密文（blobB）。拿到服务器文件的人没有恢复代码也解不开。
+//
+// 写入 blobB 时用归一化写法（大写、去掉连字符与空白）：用户输入时带不带连字符、
+// 大小写不同都能打开；展示与打印仍按 4 位一组加连字符便于抄写。
 
-const RECOVERY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const RECOVERY_PREFIX = 'week_archive_rec_';
-const sessionRecovery = new Map<string, string>();
+const RECOVERY_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const LEGACY_RECOVERY_PREFIX = 'week_archive_rec_';
+/** 归一化后的恢复代码：26 个字符，全部来自 RECOVERY_ALPHABET */
+const RECOVERY_CODE_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
-/** 生成一个新的恢复代码（26 个字符 ≈ 130 位熵） */
+/** 生成一个新的恢复代码（26 个字符 ≈ 130 位熵），返回便于抄写的分组写法 */
 export function generateRecoveryCode(): string {
   const rnd = crypto.getRandomValues(new Uint8Array(32));
   let value = 0;
@@ -380,44 +386,76 @@ export function generateRecoveryCode(): string {
   return out.match(/.{1,4}/g)!.join('-');
 }
 
-/** 归一化用户输入（去掉空格与连字符、大写） */
+/** 归一化用户输入：大写并去掉空白与连字符 */
 export function normalizeRecoveryCode(code: string): string {
   return (code || '').toUpperCase().replace(/[\s-]/g, '');
 }
 
-/** 本机保存某个服务器档案的恢复代码 */
-export function rememberArchiveRecoveryCode(targetName: string, code: string): void {
-  if (!targetName || !code) return;
-  sessionRecovery.set(targetName, code);
-  try {
-    localStorage.setItem(RECOVERY_PREFIX + targetName, code);
-  } catch {
-    // 存不下就只留在内存里
-  }
+/** 归一化后的恢复代码按 4 位一组加连字符（展示/打印用） */
+export function formatRecoveryCode(code: string): string {
+  return normalizeRecoveryCode(code).match(/.{1,4}/g)?.join('-') || '';
 }
 
-/** 取回恢复代码：内存优先，其次本机保活 */
-export function archiveRecoveryCode(targetName?: string | null): string {
-  if (!targetName) return '';
-  const inMemory = sessionRecovery.get(targetName);
-  if (inMemory !== undefined) return inMemory;
-  try {
-    const stored = localStorage.getItem(RECOVERY_PREFIX + targetName) || '';
-    if (stored) sessionRecovery.set(targetName, stored);
-    return stored;
-  } catch {
-    return '';
-  }
+/** 包裹 DEK 前的恢复代码：像恢复代码的一律用归一化写法，其余原样 */
+function canonicalRecovery(code: string): string {
+  const norm = normalizeRecoveryCode(code);
+  return RECOVERY_CODE_RE.test(norm) ? norm : code;
 }
 
+/**
+ * 旧版生成器越界时把 "undefined" 拼进了代码（如 `24un-defi-nedD-…`），
+ * 当时 blobB 是拿这串混合大小写的原样文本包裹的。新版输入无论大小写、
+ * 空格、有无连字符，都还原出那串原样形态再试，免得旧档案的恢复码失效。
+ */
+function legacyUndefinedVariant(norm: string): string {
+  const mixed = norm.replace(/UNDEFINED/g, 'undefined');
+  return mixed.match(/.{1,4}/g)?.join('-') || '';
+}
+
+/**
+ * 展开候选钥匙：疑似恢复代码的，把归一化、原样、带连字符三种写法都列上。
+ * 新写入的 blobB 用归一化写法；旧版曾用带连字符写法包裹，两种输入都能打开。
+ * 不像恢复代码的普通口令不做展开，免得白白多跑几次 PBKDF2。
+ */
+function expandRecoveryKeys(keys: string[]): string[] {
+  const out: string[] = [];
+  const push = (v: string) => {
+    if (v && !out.includes(v)) out.push(v);
+  };
+  for (const key of keys) {
+    const norm = normalizeRecoveryCode(key);
+    if (RECOVERY_CODE_RE.test(norm)) {
+      push(norm);
+      push(key);
+      push(formatRecoveryCode(norm));
+    } else {
+      push(key);
+      if (norm.includes('UNDEFINED')) {
+        push(legacyUndefinedVariant(norm));
+        push(norm);
+      }
+    }
+  }
+  return out;
+}
+
+/** 清掉旧版本留在本机的恢复代码（现在不保存到本地，打开档案时顺手清理遗留） */
 export function forgetArchiveRecoveryCode(targetName?: string | null): void {
   if (!targetName) return;
-  sessionRecovery.delete(targetName);
   try {
-    localStorage.removeItem(RECOVERY_PREFIX + targetName);
+    localStorage.removeItem(LEGACY_RECOVERY_PREFIX + targetName);
   } catch {
     // 忽略
   }
+}
+
+/** 密文里是否带着恢复代码包裹（v2 且 blobB 非空） */
+export function hasRecoveryWrap(data: Uint8Array): boolean {
+  if (!isDualKeySealed(data)) return false;
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const off = HEADER_SIZE + 4 + dv.getUint32(HEADER_SIZE, true);
+  if (off + 4 > data.length) return false;
+  return dv.getUint32(off, true) > 0;
 }
 
 // ==================== 解密口令保管 ====================

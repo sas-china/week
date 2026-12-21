@@ -769,7 +769,7 @@ html.near-scrollbar::-webkit-scrollbar-thumb {
   }
 }
 
-/* ==================== 恢复代码（全局：首页换发与设置页共用） ==================== */
+/* ==================== 恢复代码（全局：首次设置与换发时展示） ==================== */
 
 .recovery-code-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -793,27 +793,38 @@ html.near-scrollbar::-webkit-scrollbar-thumb {
   margin: 0;
 }
 
-/* 打印：屏幕上隐藏整页，只留恢复代码 */
+/* 打印专用区（RecoveryPrintPortal 挂到 body 下）：屏幕上不显示 */
+.recovery-print-portal {
+  display: none;
+}
+
+/* 打印：把其余内容整个 display:none（不占布局），整张纸只印恢复代码这一块 */
 @media print {
-  body * {
-    visibility: hidden !important;
+  @page {
+    margin: 16mm;
   }
-  .recovery-print-area,
-  .recovery-print-area * {
-    visibility: visible !important;
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
   }
-  .recovery-print-area {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
-    padding: 24px;
+  body > *:not(.recovery-print-portal) {
+    display: none !important;
+  }
+  .recovery-print-portal {
+    display: block !important;
+    padding: 0;
     color: #000;
     background: #fff;
   }
-  .recovery-code-value {
+  .recovery-print-portal .recovery-code-value {
     color: #000;
     background: #fff;
     border-color: #000;
+  }
+  .recovery-print-portal .recovery-print-note {
+    color: #000;
   }
 }

@@ -16,15 +16,15 @@ import { sha256, hasWebUnlock, hasWebViewUnlock, webUnlockScope } from './index'
 import {
   ARCHIVE_DECRYPT_ERROR,
   archivePassword,
-  archiveRecoveryCode,
   archiveRequiresEncryption,
   forgetArchivePassword,
+  forgetArchiveRecoveryCode,
+  hasRecoveryWrap,
   isDualKeySealed,
   isSealed,
   openSealedBytes,
   openSealedBytesWithMeta,
   rememberArchivePassword,
-  rememberArchiveRecoveryCode,
   resealSealedBytes,
   sealBytes,
 } from './archiveCrypto';
@@ -143,9 +143,9 @@ function encodeYrp(project: FamilyProject): Uint8Array {
  * 读取服务器上的档案字节；若为加密信封则用口令解开（明文档案原样返回）。
  * 档案名用目录名/文件名，口令按档案名保活；用新输入的口令解开后写回保活。
  *
- * 口令解不开时会退而尝试恢复代码（本机保活的那份，或用户直接填在口令框里的）。
- * 靠恢复代码解开的只给只读浏览权，且**不会**把恢复代码当成口令保活——
- * 那会让后续保存用恢复代码当密钥加密，真实口令反而打不开。
+ * 用户把恢复代码填进输入框时也能解开（走 blobB）。靠恢复代码解开的只给只读浏览权，
+ * 且**不会**把恢复代码当成口令或恢复到本机保活——恢复代码只由用户离线保管：
+ * 本机记住它，既违背「不保存到本地」，也会让后续保存把恢复代码当密钥用，真实口令反而打不开。
  */
 export async function fetchArchiveBytes(
   url: string,
@@ -159,20 +159,16 @@ export async function fetchArchiveBytes(
   const raw = new Uint8Array(await res.arrayBuffer());
   if (!isSealed(raw)) return { bytes: raw, sealed: false, viaRecovery: false };
 
+  // 旧版本曾把恢复代码存在本机：现在不再保存到本地，打开档案时顺手清掉遗留
+  forgetArchiveRecoveryCode(targetName);
   const vault = archivePassword(targetName);
   const candidate = password || vault;
-  const recovery = archiveRecoveryCode(targetName);
-  if (!candidate && !recovery) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  if (!candidate) throw new Error(ARCHIVE_DECRYPT_ERROR);
   try {
-    const opened = await openSealedBytesWithMeta(raw, candidate, recovery || candidate);
+    const opened = await openSealedBytesWithMeta(raw, candidate);
     if (opened.viaRecovery) {
       // 恢复代码解开的：保活的口令多半已经失效（否则先被口令解开），清掉避免反复试错
       if (vault && candidate === vault) forgetArchivePassword(targetName);
-      // 用户把恢复代码填在口令框里也能解开——那就把它记到本机，这台设备以后保存时
-      // 也能继续带上恢复代码（否则纸上的码对不上新文件）
-      if (opened.usedSecret && opened.usedSecret !== recovery) {
-        rememberArchiveRecoveryCode(targetName, opened.usedSecret);
-      }
     } else if (!password || password !== vault) {
       rememberArchivePassword(targetName, candidate);
     }
@@ -198,8 +194,9 @@ export async function fetchArchiveBytes(
  * meta.viewPasswordHash 才采信，避免误用编辑密码把密文换成另一把钥匙。
  * 密封但拿不到口令时拒绝保存，避免把明文写回覆盖服务器上的密文档案。
  *
- * previousSealed 是服务器上当前那份密文：带着它重密封时沿用同一把 DEK，
- * 用户记在纸上的恢复代码在后续保存后依然有效。
+ * previousSealed 是服务器上当前那份密文：带着它重密封时沿用同一把 DEK 与原有
+ * 的恢复代码包裹（blobB 原样带过去）。恢复代码本机不保存，后续保存全靠这条路
+ * 让用户离线保管的那串继续有效。
  */
 export async function sealTextForWrite(
   targetName: string,
@@ -215,7 +212,6 @@ export async function sealTextForWrite(
     throw new Error('该家谱已启用解密口令，但本机没有可用口令：请重新打开家谱并输入解密口令后再保存。');
   }
   rememberArchivePassword(targetName, candidate);
-  const recovery = archiveRecoveryCode(targetName) || undefined;
   if (previousSealed && previousSealed.length && isSealed(previousSealed)) {
     try {
       return await resealSealedBytes(
@@ -223,49 +219,35 @@ export async function sealTextForWrite(
         previousSealed as Uint8Array<ArrayBuffer>,
         bytes as Uint8Array<ArrayBuffer>,
         candidate,
-        [candidate, recovery].filter((k): k is string => !!k),
-        recovery
+        [candidate]
       );
     } catch {
       // 解不开旧文件（换过密钥等）就全新密封，功能不受影响
     }
   }
-  return sealBytes(
-    targetName,
-    bytes as Uint8Array<ArrayBuffer>,
-    candidate,
-    recovery
-  );
+  return sealBytes(targetName, bytes as Uint8Array<ArrayBuffer>, candidate);
 }
 
-/**
- * 校验一段恢复代码：能解开服务器上当前档案的「恢复代码包裹」才算数，
- * 通过后把它记到本机（这样这台设备后续保存时也能继续带上恢复代码）。
- */
-export async function adoptArchiveRecoveryCode(targetName: string, code: string): Promise<boolean> {
-  const dirUrl = serverDirUrl(targetName);
-  const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
-  if (!res.ok) return false;
-  const raw = new Uint8Array(await res.arrayBuffer());
-  if (!isSealed(raw)) return false;
+/** 服务器上当前的 project.yrp 是否已带有恢复代码通道（v2 且 blobB 非空） */
+export async function archiveHasRecovery(targetName: string): Promise<boolean> {
   try {
-    const opened = await openSealedBytesWithMeta(raw, undefined, code);
-    if (!opened.viaRecovery) return false;
-    rememberArchiveRecoveryCode(targetName, code);
-    return true;
+    const res = await fetch(serverDirUrl(targetName) + 'project.yrp', { cache: 'no-store' });
+    if (!res.ok) return false;
+    return hasRecoveryWrap(new Uint8Array(await res.arrayBuffer()));
   } catch {
     return false;
   }
 }
 
 /**
- * 换一把恢复代码：把当前档案里「恢复代码包裹」换成新的。
+ * 换一把恢复代码（用恢复代码打开后由用户选择「更新恢复代码」时调用）：
+ * 把当前档案里「恢复代码包裹」换成新的。
  *
- * 口令包裹（blobA）原样保留——DEK 没变，原来那把口令照样能打开档案，
- * 所以这一步不需要知道口令，只需要能解开当前文件（口令或旧恢复代码都行）。
+ * 口令包裹（blobA）原样保留——DEK 没变，原来那把口令照样能打开档案。
  * 旧恢复代码对当前档案就此失效（历史版本仍绑定在它当时的代码上）。
+ * 新代码只返回给调用方当场展示一次，不保存到本机。
  *
- * 历史快照也一并换：能用旧代码解开的都换成新代码，让「用一次就作废」覆盖整个档案；
+ * 历史快照也一并换：能用旧代码解开的都换成新代码；
  * 解不开的（绑定在更早的口令上）原样保留，不去动它的钥匙。
  */
 export async function rotateArchiveRecoveryCode(
@@ -274,12 +256,8 @@ export async function rotateArchiveRecoveryCode(
   openKeys?: string[]
 ): Promise<number> {
   const dirUrl = serverDirUrl(targetName);
-  const keys = (
-    openKeys && openKeys.length
-      ? openKeys
-      : [archivePassword(targetName), archiveRecoveryCode(targetName)]
-  ).filter((k) => !!k);
-  if (!keys.length) throw new Error('本机没有这个档案的口令或恢复代码，无法更换恢复代码。');
+  const keys = (openKeys && openKeys.length ? openKeys : [archivePassword(targetName)]).filter((k) => !!k);
+  if (!keys.length) throw new Error('缺少能解开档案的口令或恢复代码，无法更换恢复代码。');
   const urls = [dirUrl + 'project.yrp', dirUrl + 'logs.json'];
   try {
     for (const v of await listHistoryVersions(dirUrl)) urls.push(v.url);
@@ -308,7 +286,7 @@ export async function rotateArchiveRecoveryCode(
           true
         );
       } else {
-        // 旧格式（v1，只有口令一道锁）：顺手升级成双钥匙格式，恢复代码从此对这份文件有效
+        // 旧格式（v1，只有口令一道锁）：口令打得开才顺手升级成双钥匙格式
         const plain = await openSealedBytes(raw, keys[0]);
         out = await sealBytes(targetName, plain as Uint8Array<ArrayBuffer>, keys[0], newCode);
       }
@@ -318,7 +296,6 @@ export async function rotateArchiveRecoveryCode(
       // 单个文件打不开（绑在别的口令上）就跳过，不影响其它文件换码
     }
   }
-  rememberArchiveRecoveryCode(targetName, newCode);
   return rotated;
 }
 
@@ -351,8 +328,10 @@ export async function verifyArchiveRecoveryCode(targetName: string, code: string
  * 口令上，知情人随时解得开。明文的历史版本（加密启用前的老快照）补密封，别在
  * 密文档案旁边留明文口。取消口令时也不删旧密文，只是它们需要当时的口令才能打开。
  *
- * recoveryCode：同一把 DEK 额外用恢复代码包裹一份，口令忘了还能靠它解开；
- * 换钥时沿用同一个恢复代码，用户记在纸上那份保持有效。
+ * recoveryCode：首次设置只读密码时新生成的恢复代码（replaceRecovery=true，写进 blobB），
+ * 或用户为证明身份输入的已有恢复代码（仅作为解开旧文件的候选钥匙）。
+ * 之后修改只读密码一律沿用原恢复代码（replaceRecovery=false → blobB 原样保留，用户离线
+ * 保管的那串不随口令改变）。
  */
 export async function resealServerArchive(
   target: ServerTarget,
@@ -364,7 +343,7 @@ export async function resealServerArchive(
   if (target.kind !== 'dir') return { resealed: 0, sealedHistory: 0, keptHistory: 0 };
   const dirUrl = serverDirUrl(target.name);
   const versions = await listHistoryVersions(dirUrl);
-  const recovery = recoveryCode || archiveRecoveryCode(target.name) || undefined;
+  const recovery = recoveryCode || undefined;
 
   let resealed = 0;
   for (const url of [dirUrl + 'project.yrp', dirUrl + 'logs.json']) {
@@ -391,7 +370,6 @@ export async function resealServerArchive(
       resealed++;
       continue;
     }
-    if (bytesEqual(plain, raw)) continue;
     if (isSealed(raw)) {
       // 沿用同一把 DEK 重密封：纸上的恢复代码在改口令后依然有效
       await putBytes(
@@ -407,6 +385,8 @@ export async function resealServerArchive(
         )
       );
     } else {
+      // 明文文件（首次启用只读密码）：当场密封，首次生成的恢复代码一并包裹进去。
+      // 不能留给后续自动保存去封——那时恢复代码不落本地，sealBytes 拿不到它，blobB 会空。
       await putBytes(url, await sealBytes(target.name, plain as Uint8Array<ArrayBuffer>, newPassword, recovery));
     }
     resealed++;
@@ -885,7 +865,7 @@ async function snapshotHistoryBeforeSave(
     let storeBytes: Uint8Array<ArrayBuffer> = oldBytes;
     if (isSealed(oldBytes)) {
       try {
-        compareBase = await openSealedBytes(oldBytes, archivePassword(dirName), archiveRecoveryCode(dirName));
+        compareBase = await openSealedBytes(oldBytes, archivePassword(dirName));
       } catch {
         compareBase = oldBytes;
       }
@@ -1232,8 +1212,8 @@ export async function fetchServerHistoryInfo(entry: ServerProjectEntry): Promise
 }
 
 /**
- * 读取历史版本快照的明文。历史可能密封在旧一代表口令下（改口令时刻意不重密封），
- * 所以先试本机保活口令，再试用户现填的口令与恢复代码；**解开成功也不写回保活**——
+ * 读取历史版本快照的明文。历史可能密封在旧一代只读密码下（改口令时刻意不重密封），
+ * 所以先试本机保活口令，再试用户现填的口令（改密码之前的只读密码）；**解开成功也不写回保活**——
  * 旧口令一旦被当作当前解密口令，下一次自动保存就按它重新密封，档案会被换成另一把钥匙锁死。
  */
 async function fetchHistoryBytes(url: string, dirName: string, password?: string): Promise<Uint8Array> {
@@ -1241,9 +1221,7 @@ async function fetchHistoryBytes(url: string, dirName: string, password?: string
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
   const raw = new Uint8Array(await res.arrayBuffer());
   if (!isSealed(raw)) return raw;
-  const candidates = [
-    ...new Set([archivePassword(dirName), password, archiveRecoveryCode(dirName)].filter((c): c is string => !!c)),
-  ];
+  const candidates = [...new Set([archivePassword(dirName), password].filter((c): c is string => !!c))];
   for (const candidate of candidates) {
     try {
       return await openSealedBytes(raw, candidate);
@@ -1286,7 +1264,11 @@ export async function restoreServerHistoryVersion(
 
   const dirUrl = serverDirUrl(dirName);
   let currentMeta: FamilyProject['meta'] | undefined;
+  // 服务器上当前那份密文：重密封恢复后的内容时沿用它的 DEK 与恢复代码包裹（blobB 不丢）
+  let previousSealed: Uint8Array<ArrayBuffer> | undefined;
   try {
+    const rawRes = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
+    if (rawRes.ok) previousSealed = new Uint8Array(await rawRes.arrayBuffer());
     const cur = await fetchArchiveBytes(dirUrl + 'project.yrp', dirName, undefined, true);
     if (cur.bytes.length && isYrpMagic(cur.bytes)) {
       currentMeta = (JSON.parse(new TextDecoder().decode(cur.bytes.slice(YRP_HEADER_SIZE))) as FamilyProject).meta;
@@ -1309,7 +1291,7 @@ export async function restoreServerHistoryVersion(
   await snapshotHistoryBeforeSave(dirName, dirUrl, yrpBytes, restored.meta?.viewPasswordHash);
   await putBytes(
     dirUrl + 'project.yrp',
-    await sealTextForWrite(dirName, restored.meta?.viewPasswordHash, yrpBytes)
+    await sealTextForWrite(dirName, restored.meta?.viewPasswordHash, yrpBytes, undefined, previousSealed)
   );
   await updateServerSyncMeta(dirUrl, restored.meta.familyName || dirName, restored, yrpBytes.length);
   rewriteMediaPathsToServer(restored, dirUrl);
