@@ -892,16 +892,22 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   },
 
   saveProjectAs: async (onProgress?: (stageText: string, fileName?: string) => void) => {
-    const { project, currentFilePath, projectPassword } = get();
+    const { project, currentFilePath, projectPassword, historyPreview } = get();
     if (!project) return false;
-
-    const updated = {
-      ...project,
-      meta: { ...project.meta, updatedAt: new Date().toISOString() },
-    };
-
-    // 另存为文件名，默认用家谱名
-    const defaultName = `${project.meta.familyName}.yrj`;
+    const preview = isTauri() ? null : historyPreview;
+    const safeFilePart = (raw: string) => raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, '_').trim();
+    const defaultName = preview
+      ? `${safeFilePart(project.meta.familyName || '谱脉家谱')}_${safeFilePart(preview.slotLabel)}_${new Date(preview.ts).toISOString().slice(0, 10)}.yrj`
+      : `${project.meta.familyName}.yrj`;
+    const updated: FamilyProject = preview
+      ? project
+      : {
+          ...project,
+          meta: { ...project.meta, updatedAt: new Date().toISOString() },
+        };
+    const exportPassword = preview
+      ? projectPassword || preview.keyPassword || archivePassword(preview.dirName) || undefined
+      : projectPassword || undefined;
 
     // 网页版：没有文件系统，直接下载与原版同格式的 .yrj 单文件（含被引用的照片/音频/视频附件）
     if (!isTauri()) {
@@ -914,16 +920,21 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         const { exportYrjInBrowser } = await import('../utils/yrjBrowser');
         onProgress?.(
           media.size > 0
-            ? projectPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…'
-            : projectPassword ? '正在压缩并加密档案…' : '正在压缩并打包档案…',
+            ? exportPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…'
+            : exportPassword ? '正在压缩并加密档案…' : '正在压缩并打包档案…',
           defaultName
         );
-        await exportYrjInBrowser(packed, defaultName, projectPassword || undefined, media);
-        set({ project: updated, isDirty: false });
+        await exportYrjInBrowser(packed, defaultName, exportPassword, media);
+        if (!preview) {
+          set({ project: updated, isDirty: false });
+        }
         writeAudit(
           get,
-          '导出 YRJ 档案',
-          `导出家谱「${updated.meta.familyName}」为 ${defaultName}${projectPassword ? '（加密）' : ''}`
+          preview ? '导出历史 YRJ 档案' : '导出 YRJ 档案',
+          preview
+            ? `从历史版本「${preview.slotLabel}」导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`
+            : `导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`,
+          preview ? { kind: 'dir', name: preview.dirName } : undefined
         );
         return true;
       } catch (err) {

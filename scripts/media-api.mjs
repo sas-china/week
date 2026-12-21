@@ -3,7 +3,7 @@
 // 上传后统一在这里转成 MP4(H.264+AAC) / AAC / JPEG，保证任何浏览器都能直接播放。
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { rename, rm, stat } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 
@@ -43,13 +43,13 @@ function send(res, code, obj) {
   res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, limit = 64 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 1024 * 64) {
+      if (size > limit) {
         reject(new Error('请求体过大'));
         req.destroy();
         return;
@@ -86,6 +86,225 @@ function resolveMedia(rawUrl) {
   const dirName = parts[0];
   const kind = parts[2];
   return { abs, dirName, kind, type: KIND_DIR[kind], relPath: `${kind}/${parts[3]}` };
+}
+
+const HISTORY_VERSION_RE = /^v-(\d+)\.yrp$/;
+const HISTORY_MEDIA_MANIFEST_RE = /^v-(\d+)\.media\.json$/;
+const HISTORY_API_BODY_LIMIT = 2 * 1024 * 1024;
+
+function resolveHistoryArchiveName(rawName) {
+  if (typeof rawName !== 'string' || !rawName) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawName);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.length > 255 || decoded.includes('\0') || decoded === '.' || decoded === '..') return null;
+  if (/[\\/]/.test(decoded)) return null;
+  return decoded;
+}
+
+function resolveHistoryMediaRel(rawRel) {
+  if (typeof rawRel !== 'string' || !rawRel) return null;
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawRel.split('?')[0]);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.length > 512 || decoded.includes('\\') || decoded.includes('\0')) return null;
+  const parts = decoded.split('/');
+  if (parts.length < 2 || !KIND_DIR[parts[0]]) return null;
+  if (parts.some((part) => !part || part === '.' || part === '..')) return null;
+  return parts.join('/');
+}
+
+function safeDataPath(...segments) {
+  const abs = path.resolve(DATA_ROOT, ...segments);
+  if (abs !== DATA_ROOT && !abs.startsWith(DATA_ROOT + path.sep)) {
+    throw new Error('目标路径超出数据目录');
+  }
+  return abs;
+}
+
+function historyRelPaths(archive, rel) {
+  return {
+    live: safeDataPath(archive, 'media', rel),
+    backup: safeDataPath(archive, 'history', 'media', rel),
+  };
+}
+
+async function isRegularFile(abs) {
+  try {
+    const info = await lstat(abs);
+    return info.isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function linkOrCopy(src, dest) {
+  try {
+    await link(src, dest);
+    return 'linked';
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return 'existing';
+    if (err && (err.code === 'EXDEV' || err.code === 'EPERM')) {
+      await copyFile(src, dest);
+      return 'copied';
+    }
+    throw err;
+  }
+}
+
+async function handleHistoryLink(body) {
+  const archive = resolveHistoryArchiveName(body.archive);
+  if (!archive) throw new Error('只允许处理 /data/<档案名>/history/media 下的附件备份');
+  if (!Array.isArray(body.rels) || body.rels.length > 5000) throw new Error('附件清单无效或过长');
+  let linked = 0;
+  let existing = 0;
+  const missing = [];
+  for (const rawRel of body.rels) {
+    const rel = resolveHistoryMediaRel(rawRel);
+    if (!rel) {
+      missing.push(String(rawRel));
+      continue;
+    }
+    const { live, backup } = historyRelPaths(archive, rel);
+    try {
+      const liveInfo = await lstat(live);
+      if (!liveInfo.isFile()) throw new Error('不是普通文件');
+      const backupInfo = await lstat(backup).catch(() => null);
+      if (backupInfo && backupInfo.isFile()) {
+        existing += 1;
+        continue;
+      }
+      if (backupInfo) throw new Error('备份目标已存在但不是普通文件');
+      await mkdir(path.dirname(backup), { recursive: true });
+      const result = await linkOrCopy(live, backup);
+      if (result === 'existing') existing += 1;
+      else linked += 1;
+    } catch {
+      missing.push(rel);
+    }
+  }
+  return { ok: true, linked, existing, missing };
+}
+
+async function handleHistoryRestore(body) {
+  const archive = resolveHistoryArchiveName(body.archive);
+  if (!archive) throw new Error('只允许恢复 /data/<档案名>/history/media 下的附件备份');
+  if (!Array.isArray(body.rels) || body.rels.length > 5000) throw new Error('附件清单无效或过长');
+  let restored = 0;
+  let existing = 0;
+  const missing = [];
+  for (const rawRel of body.rels) {
+    const rel = resolveHistoryMediaRel(rawRel);
+    if (!rel) {
+      missing.push(String(rawRel));
+      continue;
+    }
+    const { live, backup } = historyRelPaths(archive, rel);
+    try {
+      if (!(await isRegularFile(backup))) throw new Error('没有附件备份');
+      const liveInfo = await lstat(live).catch(() => null);
+      if (liveInfo && liveInfo.isDirectory()) throw new Error('当前位置是目录');
+      const backupInfo = await lstat(backup);
+      if (liveInfo && liveInfo.isFile() && liveInfo.ino === backupInfo.ino && liveInfo.dev === backupInfo.dev) {
+        existing += 1;
+        continue;
+      }
+      if (liveInfo) await unlink(live);
+      await mkdir(path.dirname(live), { recursive: true });
+      const result = await linkOrCopy(backup, live);
+      if (result === 'existing') existing += 1;
+      else restored += 1;
+    } catch {
+      missing.push(rel);
+    }
+  }
+  return { ok: true, restored, existing, missing };
+}
+
+async function readManifestRels(manifestAbs) {
+  try {
+    const parsed = JSON.parse(await readFile(manifestAbs, 'utf8'));
+    if (!Array.isArray(parsed?.files)) return [];
+    return parsed.files.map((rel) => resolveHistoryMediaRel(rel)).filter((rel) => !!rel);
+  } catch {
+    return [];
+  }
+}
+
+async function pruneMediaTree(root, baseRoot, retainedRels) {
+  let entries;
+  try {
+    entries = await readdir(root, { withFileTypes: true });
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return 0;
+    throw err;
+  }
+  let deleted = 0;
+  for (const entry of entries) {
+    const abs = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      deleted += await pruneMediaTree(abs, baseRoot, retainedRels);
+      continue;
+    }
+    if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+    const rel = path.relative(baseRoot, abs).split(path.sep).join('/');
+    const validRel = resolveHistoryMediaRel(rel);
+    if (!validRel || !retainedRels.has(validRel)) {
+      await unlink(abs);
+      deleted += 1;
+    }
+  }
+  const remaining = await readdir(root).catch(() => ['kept']);
+  if (remaining.length === 0) await rmdir(root).catch(() => {});
+  return deleted;
+}
+
+async function handleHistoryPrune(body) {
+  const archive = resolveHistoryArchiveName(body.archive);
+  if (!archive) throw new Error('只允许清理 /data/<档案名>/history');
+  if (!Array.isArray(body.keepTs) || body.keepTs.length > 1000) throw new Error('保留版本清单无效');
+  const keepTs = new Set(body.keepTs.map((ts) => Number(ts)).filter((ts) => Number.isFinite(ts) && ts > 0));
+  const historyRoot = safeDataPath(archive, 'history');
+  let entries;
+  try {
+    entries = await readdir(historyRoot);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { ok: true, deletedVersions: 0, deletedManifests: 0, deletedMedia: 0 };
+    throw err;
+  }
+
+  let deletedVersions = 0;
+  let deletedManifests = 0;
+  const retainedManifestPaths = [];
+  for (const name of entries) {
+    const versionMatch = HISTORY_VERSION_RE.exec(name);
+    const manifestMatch = HISTORY_MEDIA_MANIFEST_RE.exec(name);
+    const match = versionMatch || manifestMatch;
+    if (!match) continue;
+    const ts = Number(match[1]);
+    const abs = path.join(historyRoot, name);
+    if (!keepTs.has(ts)) {
+      await unlink(abs).catch(() => {});
+      if (versionMatch) deletedVersions += 1;
+      else deletedManifests += 1;
+    } else if (manifestMatch) {
+      retainedManifestPaths.push(abs);
+    }
+  }
+
+  const retainedRels = new Set();
+  for (const manifestAbs of retainedManifestPaths) {
+    for (const rel of await readManifestRels(manifestAbs)) retainedRels.add(rel);
+  }
+  const historyMediaRoot = path.join(historyRoot, 'media');
+  const deletedMedia = await pruneMediaTree(historyMediaRoot, historyMediaRoot, retainedRels);
+  return { ok: true, deletedVersions, deletedManifests, deletedMedia };
 }
 
 function run(cmd, args, timeoutMs) {
@@ -250,6 +469,21 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && url.pathname === '/health') {
       send(res, 200, { ok: true, running, queued: queue.length, ffmpeg: true });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/history/link') {
+      const body = await readBody(req, HISTORY_API_BODY_LIMIT);
+      send(res, 200, await handleHistoryLink(body));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/history/restore') {
+      const body = await readBody(req, HISTORY_API_BODY_LIMIT);
+      send(res, 200, await handleHistoryRestore(body));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/history/prune') {
+      const body = await readBody(req, HISTORY_API_BODY_LIMIT);
+      send(res, 200, await handleHistoryPrune(body));
       return;
     }
     if (req.method === 'POST' && url.pathname === '/convert') {

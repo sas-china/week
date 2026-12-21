@@ -38,6 +38,9 @@ const YRP_HEADER_SIZE = 16;
 /** 文件夹档案内的历史版本快照目录与文件名（v-<旧版本修改时间戳毫秒>.yrp） */
 const HISTORY_DIR = 'history/';
 const HISTORY_NAME_RE = /^v-(\d+)\.yrp$/;
+/** 历史快照引用的附件备份清单（明文，仅记录 media/ 下的相对路径） */
+const HISTORY_MEDIA_NAME_RE = /^v-(\d+)\.media\.json$/;
+const ARCHIVE_API_BASE = '/api/archive/';
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 首页历史版本 5 个时间槽位（minAgeMs：快照至少经过这么久才算该槽位） */
@@ -70,6 +73,11 @@ export interface ServerHistoryInfo {
   /** 当前档案的家谱名（用于解锁 scope 计算） */
   familyName?: string;
   slots: ServerHistorySlot[];
+}
+
+interface HistorySnapshotResult {
+  ts: number;
+  rels: string[];
 }
 
 export type ServerTargetKind = 'file' | 'dir';
@@ -921,6 +929,123 @@ export async function packProjectMediaForYrjExport(
   return { packed, media };
 }
 
+function isHistoryMediaKind(rel: string): boolean {
+  return rel.startsWith('photo/') || rel.startsWith('video/') || rel.startsWith('audio/');
+}
+
+function normalizeCollectedMediaRel(value: string | undefined): string | null {
+  if (!value) return null;
+  const posix = value.replace(/\\/g, '/');
+  if (posix.startsWith('data:') || posix.startsWith('blob:') || posix.startsWith('http')) return null;
+  if (!posix.includes('/media/')) return null;
+  const rel = extractMediaRel(posix);
+  return rel && isHistoryMediaKind(rel) ? rel : null;
+}
+
+/** 收集工程内实际引用的服务器附件相对路径（photo/video/audio/**） */
+function collectProjectMediaRels(project: FamilyProject): string[] {
+  const rels = new Set<string>();
+  const add = (value?: string) => {
+    const rel = normalizeCollectedMediaRel(value);
+    if (rel) rels.add(rel);
+  };
+  Object.values(project.persons || {}).forEach((person: Person) => {
+    add(person.avatar);
+    add(person.avatarRect);
+    (person.photos || []).forEach((photo) => add(photo.path));
+    (person.audioFiles || []).forEach((audio) => add(audio.path));
+    (person.videoFiles || []).forEach((video) => {
+      add(video.path);
+      add(video.thumbnail);
+    });
+  });
+  return [...rels];
+}
+
+function projectFromYrpBytes(bytes: Uint8Array): FamilyProject | null {
+  if (!isYrpMagic(bytes)) return null;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
+    return parsed.meta && parsed.persons ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function postArchiveApi<T>(endpoint: string, body: unknown): Promise<T> {
+  const res = await fetch(ARCHIVE_API_BASE + endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    cache: 'no-store',
+  });
+  let data: T & { error?: string } | null = null;
+  try {
+    data = (await res.json()) as T & { error?: string };
+  } catch {
+    data = null;
+  }
+  if (!res.ok || !data || data.error) {
+    throw new Error(data?.error || `历史附件服务请求失败（HTTP ${res.status}）`);
+  }
+  return data;
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+async function backupHistoryMedia(
+  dirName: string,
+  dirUrl: string,
+  ts: number,
+  rels: string[]
+): Promise<string[]> {
+  const unique = [...new Set(rels.filter(isHistoryMediaKind))];
+  const missing = new Set<string>();
+  for (const batch of chunk(unique, 200)) {
+    const result = await postArchiveApi<{ missing?: unknown }>('history/link', { archive: dirName, rels: batch });
+    if (Array.isArray(result.missing)) {
+      result.missing.forEach((rel) => typeof rel === 'string' && missing.add(rel));
+    }
+  }
+  const available = unique.filter((rel) => !missing.has(rel));
+  await putBytes(
+    dirUrl + HISTORY_DIR + `v-${ts}.media.json`,
+    new TextEncoder().encode(JSON.stringify({ version: 1, files: available }, null, 2))
+  );
+  return available;
+}
+
+async function restoreHistoryMedia(dirName: string, rels: Set<string>): Promise<void> {
+  const unique = [...rels].filter(isHistoryMediaKind);
+  for (const batch of chunk(unique, 200)) {
+    await postArchiveApi('history/restore', { archive: dirName, rels: batch });
+  }
+}
+
+function historyTsFromVersionUrl(versionUrl: string): number {
+  const name = decodeURIComponent(versionUrl.split('?')[0].split('/').pop() || '');
+  const match = HISTORY_NAME_RE.exec(name);
+  const ts = Number(match?.[1] || 0);
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+async function fetchHistoryMediaManifest(dirUrl: string, ts: number): Promise<Set<string> | null> {
+  if (!ts) return null;
+  try {
+    const res = await fetch(dirUrl + HISTORY_DIR + `v-${ts}.media.json`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { files?: unknown };
+    if (!Array.isArray(data?.files)) return null;
+    return new Set(data.files.filter((rel): rel is string => typeof rel === 'string' && isHistoryMediaKind(rel)));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 保存前把服务器上当前的 project.yrp 留存为历史版本，并按时间桶清理多余快照。
  * 档案要求加密时留存副本也必须是密文：正常情况服务器上的旧文件本来就是密文，
@@ -935,7 +1060,7 @@ async function snapshotHistoryBeforeSave(
   viewPasswordHash?: string,
   password?: string,
   previous?: { bytes: Uint8Array<ArrayBuffer>; lastModified: string | null }
-): Promise<void> {
+): Promise<HistorySnapshotResult | null> {
   try {
     let oldBytes: Uint8Array<ArrayBuffer>;
     let lastModified: string | null = null;
@@ -944,7 +1069,7 @@ async function snapshotHistoryBeforeSave(
       lastModified = previous.lastModified;
     } else {
       const res = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) return null;
       lastModified = res.headers.get('Last-Modified');
       oldBytes = new Uint8Array(await res.arrayBuffer());
     }
@@ -961,15 +1086,30 @@ async function snapshotHistoryBeforeSave(
       // 明文旧内容 + 档案已要求加密：密封后才允许进历史目录
       storeBytes = await sealTextForWrite(dirName, viewPasswordHash, oldBytes, password);
     }
-    if (bytesEqual(compareBase, newYrpBytes)) return;
+    if (bytesEqual(compareBase, newYrpBytes)) return null;
     let ts = Date.parse(lastModified || '');
     if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
     if (ts > Date.now()) ts = Date.now();
     await putBytes(dirUrl + HISTORY_DIR + `v-${ts}.yrp`, storeBytes);
-    await pruneHistoryVersions(dirUrl);
+
+    let snapshot: HistorySnapshotResult | null = null;
+    const oldProject = projectFromYrpBytes(compareBase);
+    if (oldProject) {
+      const rels = collectProjectMediaRels(oldProject);
+      try {
+        const backedRels = await backupHistoryMedia(dirName, dirUrl, ts, rels);
+        snapshot = { ts, rels: backedRels };
+      } catch (err) {
+        console.warn('历史附件备份失败（不影响正常保存）:', err);
+      }
+    }
+
+    await pruneHistoryVersions(dirUrl, dirName);
+    return snapshot;
   } catch (err) {
     // 历史版本只是兜底，失败不影响正常保存
     console.warn('保存历史版本失败（不影响正常保存）:', err);
+    return null;
   }
 }
 
@@ -1193,6 +1333,22 @@ function rewriteMediaPathsToServer(project: FamilyProject, dirUrl: string): void
   });
 }
 
+/** 历史版本预览优先指向附件备份；没有备份清单的旧快照仍回退到当前媒体目录 */
+function rewriteHistoryMediaPaths(
+  project: FamilyProject,
+  dirUrl: string,
+  manifestRels: Set<string> | null
+): void {
+  rewriteMediaPaths(project, (original) => {
+    const rel = extractMediaRel(original);
+    if (!rel) return original;
+    const useHistoryMedia = !!manifestRels && manifestRels.has(rel);
+    const src = dirUrl + (useHistoryMedia ? 'history/media/' : 'media/') + encodeRelPath(rel);
+    mediaRefs.set(src, { relPath: rel, originalPath: original });
+    return src;
+  });
+}
+
 async function listHistoryVersions(dirUrl: string): Promise<ServerHistoryVersion[]> {
   try {
     const res = await fetch(dirUrl + HISTORY_DIR, { cache: 'no-store' });
@@ -1257,16 +1413,39 @@ function selectHistoryKeep(versions: ServerHistoryVersion[], now: number): Set<S
   return keep;
 }
 
-async function pruneHistoryVersions(dirUrl: string): Promise<void> {
+async function pruneHistoryVersionsViaWebDav(dirUrl: string, keep: Set<ServerHistoryVersion>): Promise<void> {
+  const keepTs = new Set([...keep].map((v) => v.ts));
+  try {
+    const res = await fetch(dirUrl + HISTORY_DIR, { cache: 'no-store' });
+    if (!res.ok) return;
+    const list = (await res.json()) as Array<{ name?: string; type?: string }>;
+    for (const item of list) {
+      if (item.type !== 'file' || !item.name) continue;
+      const name = item.name;
+      const versionMatch = HISTORY_NAME_RE.exec(name);
+      const manifestMatch = HISTORY_MEDIA_NAME_RE.exec(name);
+      const match = versionMatch || manifestMatch;
+      if (!match) continue;
+      if (keepTs.has(Number(match[1]))) continue;
+      try {
+        await fetch(dirUrl + HISTORY_DIR + encodeURIComponent(name), { method: 'DELETE' });
+      } catch {
+        // 单个删除失败忽略，下次保存时再清理
+      }
+    }
+  } catch {
+    // 列目录失败时无法清理，下次保存再试
+  }
+}
+
+async function pruneHistoryVersions(dirUrl: string, dirName: string): Promise<void> {
   const versions = await listHistoryVersions(dirUrl);
   const keep = selectHistoryKeep(versions, Date.now());
-  for (const v of versions) {
-    if (keep.has(v)) continue;
-    try {
-      await fetch(v.url, { method: 'DELETE' });
-    } catch {
-      // 单个删除失败忽略，下次保存时再清理
-    }
+  try {
+    await postArchiveApi('history/prune', { archive: dirName, keepTs: [...keep].map((v) => v.ts) });
+  } catch {
+    // 附件备份服务不可用时，至少按旧方式清理快照和清单；不再冒险删除未知引用。
+    await pruneHistoryVersionsViaWebDav(dirUrl, keep);
   }
 }
 
@@ -1320,7 +1499,7 @@ async function fetchHistoryBytes(url: string, dirName: string, password?: string
   throw new Error(ARCHIVE_DECRYPT_ERROR);
 }
 
-/** 读取某个历史版本用于只读预览（媒体改写到服务器 URL） */
+/** 读取某个历史版本用于只读预览（优先使用已备份的附件） */
 export async function loadServerHistoryVersion(
   dirName: string,
   versionUrl: string,
@@ -1330,7 +1509,10 @@ export async function loadServerHistoryVersion(
   if (!isYrpMagic(bytes)) throw new Error('历史版本文件头无效');
   const project = JSON.parse(new TextDecoder().decode(bytes.slice(YRP_HEADER_SIZE))) as FamilyProject;
   if (!project.meta || !project.persons) throw new Error('不是有效的谱脉家谱档案');
-  rewriteMediaPathsToServer(project, serverDirUrl(dirName));
+  const dirUrl = serverDirUrl(dirName);
+  const ts = historyTsFromVersionUrl(versionUrl);
+  const manifest = await fetchHistoryMediaManifest(dirUrl, ts);
+  rewriteHistoryMediaPaths(project, dirUrl, manifest);
   return project;
 }
 
@@ -1352,14 +1534,22 @@ export async function restoreServerHistoryVersion(
 
   const dirUrl = serverDirUrl(dirName);
   let currentMeta: FamilyProject['meta'] | undefined;
+  let currentRels: string[] = [];
   // 服务器上当前那份密文：重密封恢复后的内容时沿用它的 DEK 与恢复代码包裹（blobB 不丢）
-  let previousSealed: Uint8Array<ArrayBuffer> | undefined;
+  let previous: { bytes: Uint8Array<ArrayBuffer>; lastModified: string | null } | undefined;
   try {
     const rawRes = await fetch(dirUrl + 'project.yrp', { cache: 'no-store' });
-    if (rawRes.ok) previousSealed = new Uint8Array(await rawRes.arrayBuffer());
+    if (rawRes.ok) {
+      previous = {
+        bytes: new Uint8Array(await rawRes.arrayBuffer()),
+        lastModified: rawRes.headers.get('Last-Modified'),
+      };
+    }
     const cur = await fetchArchiveBytes(dirUrl + 'project.yrp', dirName, undefined, true);
-    if (cur.bytes.length && isYrpMagic(cur.bytes)) {
-      currentMeta = (JSON.parse(new TextDecoder().decode(cur.bytes.slice(YRP_HEADER_SIZE))) as FamilyProject).meta;
+    const currentProject = projectFromYrpBytes(cur.bytes);
+    if (currentProject) {
+      currentMeta = currentProject.meta;
+      currentRels = collectProjectMediaRels(currentProject);
     }
   } catch {
     // 读不到当前档案时按快照自带的口令字段处理，不阻断恢复
@@ -1376,10 +1566,36 @@ export async function restoreServerHistoryVersion(
     },
   };
   const yrpBytes = encodeYrp(restored);
-  await snapshotHistoryBeforeSave(dirName, dirUrl, yrpBytes, restored.meta?.viewPasswordHash);
+  const selectedTs = historyTsFromVersionUrl(versionUrl);
+  const selectedManifest = await fetchHistoryMediaManifest(dirUrl, selectedTs);
+  // 先留存当前版本，再覆盖 live media，避免同路径附件被历史备份覆盖掉当前内容。
+  const snapshot = await snapshotHistoryBeforeSave(
+    dirName,
+    dirUrl,
+    yrpBytes,
+    restored.meta?.viewPasswordHash,
+    undefined,
+    previous
+  );
+  if (selectedManifest && selectedManifest.size > 0) {
+    await restoreHistoryMedia(dirName, selectedManifest);
+    if (snapshot && currentRels.length > 0) {
+      try {
+        await backupHistoryMedia(dirName, dirUrl, snapshot.ts, currentRels);
+      } catch {
+        // 恢复后补链失败不影响本次恢复；旧历史备份仍会保留选中的附件。
+      }
+    }
+  }
   await putBytes(
     dirUrl + 'project.yrp',
-    await sealTextForWrite(dirName, restored.meta?.viewPasswordHash, yrpBytes, undefined, previousSealed)
+    await sealTextForWrite(
+      dirName,
+      restored.meta?.viewPasswordHash,
+      yrpBytes,
+      undefined,
+      previous?.bytes && isSealed(previous.bytes) ? previous.bytes : undefined
+    )
   );
   await updateServerSyncMeta(dirUrl, restored.meta.familyName || dirName, restored, yrpBytes.length);
   rewriteMediaPathsToServer(restored, dirUrl);

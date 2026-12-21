@@ -72,8 +72,9 @@ export default function MainLayout() {
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
   const [restoringHistory, setRestoringHistory] = useState(false);
 
-  // 未登录（只读锁定）或已退出登录时，整个家谱导出不可使用
-  const exportLocked = webLocked || loggedOut;
+  // 退出登录后整体锁定；历史版本预览允许只读导出，普通只读浏览仍需先解锁编辑。
+  const historyMode = !!historyPreview;
+  const exportLocked = loggedOut || (webLocked && !historyMode);
 
   // 打开解锁密码弹窗（每次打开重置输入与错误提示）；历史版本预览期间不允许解锁编辑
   const openUnlockDialog = useCallback(() => {
@@ -166,7 +167,7 @@ export default function MainLayout() {
   // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式/图谱式）：传统五种为 A4 分页书册，图谱式为单页树形图谱
   const handleExportBook = useCallback(
     async (style: BookLayoutStyle, options?: BookExportOptions) => {
-      if (useFamilyStore.getState().webLocked) {
+      if (useFamilyStore.getState().webLocked && !useFamilyStore.getState().historyPreview) {
         setToast({ text: '请先输入编辑密码解锁登录后再使用家谱导出。', type: 'error' });
         return 'cancelled' as const;
       }
@@ -629,6 +630,8 @@ export default function MainLayout() {
       <SaveAsDialog
         open={saveAsOpen && !exportLocked}
         familyName={familyName}
+        historyMode={historyMode}
+        historyLabel={historyPreview?.slotLabel}
         onClose={() => setSaveAsOpen(false)}
         onExportYrj={saveProjectAs}
         onExportImage={handleExportImage}
