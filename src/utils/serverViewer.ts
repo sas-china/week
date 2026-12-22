@@ -929,8 +929,11 @@ export async function packProjectMediaForYrjExport(
   return { packed, media };
 }
 
+// 与容器内 media-api 的 HISTORY_KINDS 保持一致：头像不参与转码，但要随历史版本留存
+const HISTORY_MEDIA_KINDS = ['photo/', 'video/', 'audio/', 'avatar/'];
+
 function isHistoryMediaKind(rel: string): boolean {
-  return rel.startsWith('photo/') || rel.startsWith('video/') || rel.startsWith('audio/');
+  return HISTORY_MEDIA_KINDS.some((kind) => rel.startsWith(kind));
 }
 
 function normalizeCollectedMediaRel(value: string | undefined): string | null {
@@ -942,7 +945,7 @@ function normalizeCollectedMediaRel(value: string | undefined): string | null {
   return rel && isHistoryMediaKind(rel) ? rel : null;
 }
 
-/** 收集工程内实际引用的服务器附件相对路径（photo/video/audio/**） */
+/** 收集工程内实际引用的服务器附件相对路径（photo/video/audio/avatar/**） */
 function collectProjectMediaRels(project: FamilyProject): string[] {
   const rels = new Set<string>();
   const add = (value?: string) => {
@@ -1006,9 +1009,13 @@ async function backupHistoryMedia(
   const unique = [...new Set(rels.filter(isHistoryMediaKind))];
   const missing = new Set<string>();
   for (const batch of chunk(unique, 200)) {
-    const result = await postArchiveApi<{ missing?: unknown }>('history/link', { archive: dirName, rels: batch });
+    const result = await postArchiveApi<{ missing?: unknown; errors?: unknown }>('history/link', { archive: dirName, rels: batch });
     if (Array.isArray(result.missing)) {
       result.missing.forEach((rel) => typeof rel === 'string' && missing.add(rel));
+    }
+    if (Array.isArray(result.errors) && result.errors.length) {
+      // 服务端把权限/磁盘这类真错误一起回传，避免只剩「附件不存在」这种误导结论
+      console.warn('历史附件备份报错:', result.errors.filter((e) => typeof e === 'string'));
     }
   }
   const available = unique.filter((rel) => !missing.has(rel));
@@ -1022,7 +1029,13 @@ async function backupHistoryMedia(
 async function restoreHistoryMedia(dirName: string, rels: Set<string>): Promise<void> {
   const unique = [...rels].filter(isHistoryMediaKind);
   for (const batch of chunk(unique, 200)) {
-    await postArchiveApi('history/restore', { archive: dirName, rels: batch });
+    const result = await postArchiveApi<{ missing?: unknown; errors?: unknown }>('history/restore', { archive: dirName, rels: batch });
+    if (Array.isArray(result.missing) && result.missing.length) {
+      console.warn('历史附件恢复未全部成功:', result.missing);
+    }
+    if (Array.isArray(result.errors) && result.errors.length) {
+      console.warn('历史附件恢复报错:', result.errors.filter((e) => typeof e === 'string'));
+    }
   }
 }
 

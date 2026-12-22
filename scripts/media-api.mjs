@@ -91,6 +91,9 @@ function resolveMedia(rawUrl) {
 const HISTORY_VERSION_RE = /^v-(\d+)\.yrp$/;
 const HISTORY_MEDIA_MANIFEST_RE = /^v-(\d+)\.media\.json$/;
 const HISTORY_API_BODY_LIMIT = 2 * 1024 * 1024;
+// 历史备份比转码接口多收 avatar：头像不做 ffmpeg 转码，但必须随历史版本留存，
+// 否则头像被替换/删除后历史版本只能读到当前 live 文件，甚至导出直接 404
+const HISTORY_KINDS = new Set(['photo', 'video', 'audio', 'avatar']);
 
 function resolveHistoryArchiveName(rawName) {
   if (typeof rawName !== 'string' || !rawName) return null;
@@ -115,7 +118,7 @@ function resolveHistoryMediaRel(rawRel) {
   }
   if (!decoded || decoded.length > 512 || decoded.includes('\\') || decoded.includes('\0')) return null;
   const parts = decoded.split('/');
-  if (parts.length < 2 || !KIND_DIR[parts[0]]) return null;
+  if (parts.length < 2 || !HISTORY_KINDS.has(parts[0])) return null;
   if (parts.some((part) => !part || part === '.' || part === '..')) return null;
   return parts.join('/');
 }
@@ -135,15 +138,6 @@ function historyRelPaths(archive, rel) {
   };
 }
 
-async function isRegularFile(abs) {
-  try {
-    const info = await lstat(abs);
-    return info.isFile();
-  } catch {
-    return false;
-  }
-}
-
 async function linkOrCopy(src, dest) {
   try {
     await link(src, dest);
@@ -158,6 +152,29 @@ async function linkOrCopy(src, dest) {
   }
 }
 
+/** 覆盖式落位：先在目标目录建临时名再 rename，避免先删后建之间失败把当前附件弄丢 */
+async function replaceByLinkOrCopy(src, dest) {
+  const tmp = `${dest}.tmp-${randomBytes(6).toString('hex')}`;
+  try {
+    try {
+      await link(src, tmp);
+    } catch (err) {
+      if (err && (err.code === 'EXDEV' || err.code === 'EPERM')) await copyFile(src, tmp);
+      else throw err;
+    }
+    await rename(tmp, dest);
+  } catch (err) {
+    await unlink(tmp).catch(() => {});
+    throw err;
+  }
+}
+
+function errText(err) {
+  if (!err) return 'unknown';
+  if (err.code) return err.code;
+  return err.message ? String(err.message) : String(err);
+}
+
 async function handleHistoryLink(body) {
   const archive = resolveHistoryArchiveName(body.archive);
   if (!archive) throw new Error('只允许处理 /data/<档案名>/history/media 下的附件备份');
@@ -165,10 +182,12 @@ async function handleHistoryLink(body) {
   let linked = 0;
   let existing = 0;
   const missing = [];
+  const errors = [];
   for (const rawRel of body.rels) {
     const rel = resolveHistoryMediaRel(rawRel);
     if (!rel) {
       missing.push(String(rawRel));
+      errors.push(`${String(rawRel)}: 附件路径不被允许`);
       continue;
     }
     const { live, backup } = historyRelPaths(archive, rel);
@@ -185,11 +204,14 @@ async function handleHistoryLink(body) {
       const result = await linkOrCopy(live, backup);
       if (result === 'existing') existing += 1;
       else linked += 1;
-    } catch {
+    } catch (err) {
+      // 权限/磁盘这类真问题不能只当成「附件不存在」，否则历史清单会静默缺项
       missing.push(rel);
+      errors.push(`${rel}: ${errText(err)}`);
+      console.error('历史附件备份失败:', archive, rel, errText(err));
     }
   }
-  return { ok: true, linked, existing, missing };
+  return { ok: true, linked, existing, missing, errors: errors.slice(0, 20) };
 }
 
 async function handleHistoryRestore(body) {
@@ -199,32 +221,34 @@ async function handleHistoryRestore(body) {
   let restored = 0;
   let existing = 0;
   const missing = [];
+  const errors = [];
   for (const rawRel of body.rels) {
     const rel = resolveHistoryMediaRel(rawRel);
     if (!rel) {
       missing.push(String(rawRel));
+      errors.push(`${String(rawRel)}: 附件路径不被允许`);
       continue;
     }
     const { live, backup } = historyRelPaths(archive, rel);
     try {
-      if (!(await isRegularFile(backup))) throw new Error('没有附件备份');
+      const backupInfo = await lstat(backup);
+      if (!backupInfo.isFile()) throw new Error('附件备份不是普通文件');
       const liveInfo = await lstat(live).catch(() => null);
       if (liveInfo && liveInfo.isDirectory()) throw new Error('当前位置是目录');
-      const backupInfo = await lstat(backup);
       if (liveInfo && liveInfo.isFile() && liveInfo.ino === backupInfo.ino && liveInfo.dev === backupInfo.dev) {
         existing += 1;
         continue;
       }
-      if (liveInfo) await unlink(live);
       await mkdir(path.dirname(live), { recursive: true });
-      const result = await linkOrCopy(backup, live);
-      if (result === 'existing') existing += 1;
-      else restored += 1;
-    } catch {
+      await replaceByLinkOrCopy(backup, live);
+      restored += 1;
+    } catch (err) {
       missing.push(rel);
+      errors.push(`${rel}: ${errText(err)}`);
+      console.error('历史附件恢复失败:', archive, rel, errText(err));
     }
   }
-  return { ok: true, restored, existing, missing };
+  return { ok: true, restored, existing, missing, errors: errors.slice(0, 20) };
 }
 
 async function readManifestRels(manifestAbs) {
@@ -256,8 +280,13 @@ async function pruneMediaTree(root, baseRoot, retainedRels) {
     const rel = path.relative(baseRoot, abs).split(path.sep).join('/');
     const validRel = resolveHistoryMediaRel(rel);
     if (!validRel || !retainedRels.has(validRel)) {
-      await unlink(abs);
-      deleted += 1;
+      try {
+        await unlink(abs);
+        deleted += 1;
+      } catch (err) {
+        // 单个文件删不掉不影响其余清理，留到下次保存
+        console.error('历史附件清理失败:', rel, errText(err));
+      }
     }
   }
   const remaining = await readdir(root).catch(() => ['kept']);
@@ -290,9 +319,13 @@ async function handleHistoryPrune(body) {
     const ts = Number(match[1]);
     const abs = path.join(historyRoot, name);
     if (!keepTs.has(ts)) {
-      await unlink(abs).catch(() => {});
-      if (versionMatch) deletedVersions += 1;
-      else deletedManifests += 1;
+      try {
+        await unlink(abs);
+        if (versionMatch) deletedVersions += 1;
+        else deletedManifests += 1;
+      } catch (err) {
+        console.error('历史版本清理失败:', archive, name, errText(err));
+      }
     } else if (manifestMatch) {
       retainedManifestPaths.push(abs);
     }
