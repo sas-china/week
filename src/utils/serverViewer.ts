@@ -1007,6 +1007,12 @@ async function backupHistoryMedia(
   rels: string[]
 ): Promise<string[]> {
   const unique = [...new Set(rels.filter(isHistoryMediaKind))];
+  const manifestUrl = dirUrl + HISTORY_DIR + `v-${ts}.media.json`;
+  const encodeManifest = (files: string[]) =>
+    new TextEncoder().encode(JSON.stringify({ version: 1, files }, null, 2));
+  // 先声明引用、再备份附件：服务端按「清单里没出现的备份一律视为孤儿」清理历史附件，
+  // 如果先备份后写清单，清单写入失败或另一台设备此时触发清理，刚备份的附件会被当成孤儿删除。
+  await putBytes(manifestUrl, encodeManifest(unique));
   const missing = new Set<string>();
   for (const batch of chunk(unique, 200)) {
     const result = await postArchiveApi<{ missing?: unknown; errors?: unknown }>('history/link', { archive: dirName, rels: batch });
@@ -1019,10 +1025,10 @@ async function backupHistoryMedia(
     }
   }
   const available = unique.filter((rel) => !missing.has(rel));
-  await putBytes(
-    dirUrl + HISTORY_DIR + `v-${ts}.media.json`,
-    new TextEncoder().encode(JSON.stringify({ version: 1, files: available }, null, 2))
-  );
+  // 确认不存在的附件等备份结束后再从清单剔除；多声明的引用只会让清理少删，不会误删
+  if (available.length !== unique.length) {
+    await putBytes(manifestUrl, encodeManifest(available));
+  }
   return available;
 }
 

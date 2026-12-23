@@ -251,17 +251,16 @@ async function handleHistoryRestore(body) {
   return { ok: true, restored, existing, missing, errors: errors.slice(0, 20) };
 }
 
-/** 读取历史版本的附件清单。
- *  - 清单不存在（升级前的老档案）是合法情况，返回空数组；
- *  - 清单存在但读不出来 / 格式不对 / 含非法路径，必须抛错让 handleHistoryPrune 中止清理，
- *    绝不能退化成「零引用」：那会让仍被历史版本使用的附件被 pruneMediaTree 误删。 */
+/** 读取历史版本的附件清单。任何读取失败都抛错，让 handleHistoryPrune 中止清理。
+ *  调用方只会传入 readdir 时确实存在的清单文件，所以这里不存在「老档案没有清单」的合法情况：
+ *  读不到只可能是列目录之后被并发删除，同样不能退化成「零引用」——
+ *  那会让仍被历史版本使用的附件被 pruneMediaTree 误删。 */
 async function readManifestRels(manifestAbs) {
   const name = path.basename(manifestAbs);
   let parsed;
   try {
     parsed = JSON.parse(await readFile(manifestAbs, 'utf8'));
   } catch (err) {
-    if (err && err.code === 'ENOENT') return [];
     throw new Error(`清单读取失败 ${name}: ${errText(err)}`);
   }
   if (!Array.isArray(parsed?.files)) throw new Error(`清单格式无效 ${name}: files 不是数组`);
