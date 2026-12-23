@@ -1457,11 +1457,31 @@ async function pruneHistoryVersionsViaWebDav(dirUrl: string, keep: Set<ServerHis
   }
 }
 
+/** 清理被服务端跳过时提醒用户（同一原因 24 小时内只提醒一次）。
+ *  跳过本身是为了避免误删，但附件会一直留着，不提示的话用户只会觉得存储占用只增不减。 */
+const pruneNoticeAt = new Map<string, number>();
+const PRUNE_NOTICE_INTERVAL = 24 * 60 * 60 * 1000;
+/** 清理被跳过时在 window 上派发的事件，由 MainLayout 弹出提示 */
+export const HISTORY_PRUNE_SKIPPED_EVENT = 'week:history-prune-skipped';
+
+function noticePruneSkipped(reason: unknown): void {
+  const text = typeof reason === 'string' && reason ? reason : '服务端未能确认历史附件的引用关系';
+  console.warn('历史附件清理已跳过:', text);
+  const last = pruneNoticeAt.get(text) || 0;
+  if (Date.now() - last < PRUNE_NOTICE_INTERVAL) return;
+  pruneNoticeAt.set(text, Date.now());
+  window.dispatchEvent(new CustomEvent(HISTORY_PRUNE_SKIPPED_EVENT, { detail: { text } }));
+}
+
 async function pruneHistoryVersions(dirUrl: string, dirName: string): Promise<void> {
   const versions = await listHistoryVersions(dirUrl);
   const keep = selectHistoryKeep(versions, Date.now());
+  // listHistoryVersions 列目录失败时会返回空列表，这里得到的就是空的保留集合。
+  // 此时既不能调用清理接口，也不能走 WebDAV 降级——两条路径都会把全部历史版本删光。
+  if (keep.size === 0) return;
   try {
-    await postArchiveApi('history/prune', { archive: dirName, keepTs: [...keep].map((v) => v.ts) });
+    const result = await postArchiveApi<{ aborted?: boolean; reason?: string }>('history/prune', { archive: dirName, keepTs: [...keep].map((v) => v.ts) });
+    if (result.aborted) noticePruneSkipped(result.reason);
   } catch {
     // 附件备份服务不可用时，至少按旧方式清理快照和清单；不再冒险删除未知引用。
     await pruneHistoryVersionsViaWebDav(dirUrl, keep);

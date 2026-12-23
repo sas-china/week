@@ -16,7 +16,7 @@ import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialo
 import DataMigrationDialog from './DataMigrationDialog';
 import RecoveryResetModal from './RecoveryResetModal';
 import RecoveryAfterUseModal from './RecoveryAfterUseModal';
-import { verifyArchiveRecoveryCode, archiveHasRecovery } from '../utils/serverViewer';
+import { HISTORY_PRUNE_SKIPPED_EVENT, verifyArchiveRecoveryCode, archiveHasRecovery } from '../utils/serverViewer';
 import { normalizeRecoveryCode } from '../utils/archiveCrypto';
 import './MainLayout.css';
 
@@ -121,6 +121,16 @@ export default function MainLayout() {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, [toast]);
+
+  // 保存时的历史附件清理被服务端跳过（清单损坏、版本缺清单等），提醒用户附件暂时不会被回收
+  useEffect(() => {
+    const onPruneSkipped = (e: Event) => {
+      const text = (e as CustomEvent<{ text?: string }>).detail?.text || '';
+      setToast({ text: `历史附件的自动清理已跳过${text ? `：${text}` : ''}。本次保存不受影响，旧附件会暂时保留。`, type: 'info' });
+    };
+    window.addEventListener(HISTORY_PRUNE_SKIPPED_EVENT, onPruneSkipped);
+    return () => window.removeEventListener(HISTORY_PRUNE_SKIPPED_EVENT, onPruneSkipped);
+  }, []);
 
   useEffect(() => {
     if (cleanup.status === 'running' || cleanup.status === 'idle') {
