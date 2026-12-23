@@ -424,7 +424,7 @@ export default function WelcomePage() {
 
   // 首页导入 YRJ 档案：解包（加密档案需先输入密码），展开为服务器文件夹档案并打开
   const finishYrjImport = async (fileName: string, project: FamilyProject, pwd?: string) => {
-    const target = await saveYrjProjectAsServerDir(fileName, project);
+    const target = await saveYrjProjectAsServerDir(fileName, project, pwd);
     await importProjectFromJSON(project);
     setServerTarget(target);
     if (pwd) useFamilyStore.setState({ projectPassword: pwd });

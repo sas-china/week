@@ -691,7 +691,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   },
 
   saveProjectAs: async (onProgress?: (stageText: string, fileName?: string) => void) => {
-    const { project, projectPassword, historyPreview } = get();
+    const { project, projectPassword, serverTarget, historyPreview } = get();
     if (!project) return false;
     const preview = historyPreview;
     const safeFilePart = (raw: string) => raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, '_').trim();
@@ -704,9 +704,18 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
           ...project,
           meta: { ...project.meta, updatedAt: new Date().toISOString() },
         };
-    const exportPassword = preview
-      ? projectPassword || preview.keyPassword || archivePassword(preview.dirName) || undefined
-      : projectPassword || undefined;
+    let exportPassword: string | undefined;
+    if (preview) {
+      exportPassword = projectPassword || preview.keyPassword || archivePassword(preview.dirName) || undefined;
+    } else if (project.meta?.viewPasswordHash) {
+      // 只读密码是档案的解密口令：YRJ 必须用它加密，导入端才能用它通过只读密码校验并继续密封服务器档案。
+      const vaulted = serverTarget?.name ? archivePassword(serverTarget.name) : '';
+      const matchingInput =
+        projectPassword && (await sha256(projectPassword)) === project.meta.viewPasswordHash ? projectPassword : '';
+      exportPassword = vaulted || matchingInput || projectPassword || undefined;
+    } else {
+      exportPassword = projectPassword || undefined;
+    }
 
     // 直接下载与原版同格式的 .yrj 单文件（含被引用的照片/音频/视频附件）
     try {
