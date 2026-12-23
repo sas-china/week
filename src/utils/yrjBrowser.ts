@@ -1,8 +1,7 @@
 // Week — 浏览器端 YRJ 打包
 //
-// 桌面版由 Rust 侧（src-tauri/src/yrj_file.rs）把工作区压成 ZIP 再套上
-// 「YIRANJI」文件头；浏览器里没有文件系统，但可以用 JSZip + WebCrypto
-// 生成**完全一致**的容器格式，因此网页版导出的 .yrj 也能被桌面版「打开/导入」。
+// 把家谱工程压成 ZIP 再套上「YIRANJI」文件头，
+// 浏览器端用 JSZip + WebCrypto 生成 .yrj 容器档案。
 //
 // 容器结构：
 //   [0..8)    MAGIC  "YIRANJI\0"
@@ -12,7 +11,7 @@
 //   [45..57)  iv（12 字节，未加密时为全 0）
 //   [57..)    ZIP 明文，或 ZIP 的 AES-GCM 密文（含 16 字节 tag）
 //
-// 加密参数与 Rust 侧保持一致：PBKDF2-HMAC-SHA256，10000 轮，派生 256 位密钥。
+// 加密参数：PBKDF2-HMAC-SHA256，10000 轮，派生 256 位密钥。
 
 import type { FamilyProject } from '../types';
 import { yrjEncryptGcm } from './yrjCrypto';
@@ -42,7 +41,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** 与 Rust project_file 模块一致：16 字节 YRP 文件头 + UTF-8 JSON。 */
+/** 构造 YRP 工程文件：16 字节 YRP 文件头 + UTF-8 JSON。 */
 function encodeYrpProject(project: FamilyProject): Uint8Array {
   const json = new TextEncoder().encode(JSON.stringify(project, null, 2));
   const out = new Uint8Array(16 + json.length);
@@ -53,10 +52,9 @@ function encodeYrpProject(project: FamilyProject): Uint8Array {
 }
 
 /**
- * 把工程数据打包成 .yrj 字节流（与桌面版容器格式一致）。
+ * 把工程数据打包成 .yrj 字节流。
  *
- * 内嵌的 base64 媒体原样保留在 YRP 的 JSON 数据里：桌面版打开时会把它
- * 还原成 media/ 下的实体文件，因此网页版的照片、音频不会丢。
+ * 内嵌的 base64 媒体原样保留在 YRP 的 JSON 数据里，避免网页版的照片、音频丢失。
  *
  * mediaFiles 为可选的额外媒体文件（key 是 media/ 之后的相对路径），
  * 用于把服务器档案里的媒体原样打回压缩包。
@@ -118,7 +116,7 @@ function triggerDownload(blob: Blob, fileName: string): void {
  * 浏览器环境「另存为 YRJ」：直接下载单文件档案。
  * mediaFiles 为被引用附件的字节表（key 为 media/ 之后的相对路径），
  * 由 packProjectMediaForYrjExport 整理好一并传入。
- * 返回 'saved'，保持与桌面版保存对话框相同的返回语义。
+ * 触发浏览器下载并返回 'saved'。
  */
 export async function exportYrjInBrowser(
   project: FamilyProject,

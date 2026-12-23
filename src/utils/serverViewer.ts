@@ -1,14 +1,14 @@
 // 谱脉 — 网页端服务器档案读写
 //
 // 支持两种服务器存储格式：
-//   1. 单文件 .yrj（桌面版「另存为 → YRJ 档案」导出的容器格式）
+//   1. 单文件 .yrj（YRJ 家谱档案容器格式）
 //   2. 文件夹档案 <目录>/project.yrp + media/** + sync.json
-//      （与桌面版本地工作区目录格式相同，两端共用同一份数据）
+//      （按家谱目录组织的文件夹档案）
 //
 // 网页端编辑后可直接写回服务器（nginx dav_module 提供 PUT）：
 //   - .yrj 档案：重新打包整个容器 PUT 覆盖
 //   - 文件夹档案：PUT project.yrp + 新增媒体文件 + 更新 sync.json
-//     （sync.json 的 projectUpdatedAt 让桌面版同步时能检测到网页端的修改）
+//     （sync.json 记录修订号、更新时间等元信息）
 
 import type { FamilyProject, Person } from '../types';
 import { yrjDecryptGcm } from './yrjCrypto';
@@ -668,7 +668,7 @@ export async function unpackYrjBytes(bytes: Uint8Array<ArrayBuffer>, password?: 
 
 /** 列出服务器数据目录中的家谱档案：
  *  - 单文件 .yrj / .json
- *  - 含 project.yrp 的子目录（桌面版 WebDAV 同步的文件夹档案）
+ *  - 含 project.yrp 的子目录（文件夹档案）
  */
 export async function fetchServerProjects(): Promise<ServerProjectEntry[]> {
   const res = await fetch(DATA_BASE, { cache: 'no-store' });
@@ -852,7 +852,7 @@ async function packProjectForSave(
 
 /**
  * 网页版「导出 YRJ 档案」前整理工程与附件：
- *  - 工程内媒体路径统一改写为 `/media/<相对路径>`（与桌面版导出包结构一致）；
+ *  - 工程内媒体路径统一改写为 `/media/<相对路径>`；
  *  - 取回工程实际引用的附件字节（服务器 /data URL、解包后的 blob:、内嵌 data:），
  *    key 为 media/ 之后的相对路径；服务器 media/ 下未被引用的残留文件不打包。
  */
@@ -1132,7 +1132,7 @@ async function snapshotHistoryBeforeSave(
   }
 }
 
-/** 写入 sync.json：更新时间与桌面版同步机制对齐 */
+/** 写入 sync.json：记录修订号与更新时间等元信息 */
 async function updateServerSyncMeta(
   dirUrl: string,
   familyName: string,
@@ -1153,7 +1153,7 @@ async function updateServerSyncMeta(
     };
     await putBytes(dirUrl + 'sync.json', new TextEncoder().encode(JSON.stringify(meta, null, 2)));
   } catch {
-    // 元信息写入失败不阻塞保存（下次桌面版推送会补上）
+    // 元信息写入失败不阻塞保存
   }
 }
 
