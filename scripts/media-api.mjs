@@ -251,14 +251,23 @@ async function handleHistoryRestore(body) {
   return { ok: true, restored, existing, missing, errors: errors.slice(0, 20) };
 }
 
+/** 读取历史版本的附件清单。任何读取失败都抛错，让 handleHistoryPrune 中止清理。
+ *  调用方只会传入 readdir 时确实存在的清单文件，所以这里不存在「老档案没有清单」的合法情况：
+ *  读不到只可能是列目录之后被并发删除，同样不能退化成「零引用」——
+ *  那会让仍被历史版本使用的附件被 pruneMediaTree 误删。 */
 async function readManifestRels(manifestAbs) {
+  const name = path.basename(manifestAbs);
+  let parsed;
   try {
-    const parsed = JSON.parse(await readFile(manifestAbs, 'utf8'));
-    if (!Array.isArray(parsed?.files)) return [];
-    return parsed.files.map((rel) => resolveHistoryMediaRel(rel)).filter((rel) => !!rel);
-  } catch {
-    return [];
+    parsed = JSON.parse(await readFile(manifestAbs, 'utf8'));
+  } catch (err) {
+    throw new Error(`清单读取失败 ${name}: ${errText(err)}`);
   }
+  if (!Array.isArray(parsed?.files)) throw new Error(`清单格式无效 ${name}: files 不是数组`);
+  const rels = parsed.files.map((rel) => resolveHistoryMediaRel(rel));
+  // 不再用 filter(Boolean) 静默丢掉非法条目，否则清单被部分篡改时保留集合会少算
+  if (rels.some((rel) => !rel)) throw new Error(`清单含非法路径 ${name}`);
+  return rels;
 }
 
 async function pruneMediaTree(root, baseRoot, retainedRels) {
@@ -331,9 +340,17 @@ async function handleHistoryPrune(body) {
     }
   }
 
+  // 只有全部保留清单都能完整读出，才允许清理媒体：清单损坏时宁可跳过本次清理，
+  // 也不能把「读不出来」当成「没有引用」，否则 retainedRels 少算会直接变成误删。
   const retainedRels = new Set();
-  for (const manifestAbs of retainedManifestPaths) {
-    for (const rel of await readManifestRels(manifestAbs)) retainedRels.add(rel);
+  try {
+    for (const manifestAbs of retainedManifestPaths) {
+      for (const rel of await readManifestRels(manifestAbs)) retainedRels.add(rel);
+    }
+  } catch (err) {
+    const reason = `清单不可信，跳过历史附件清理: ${errText(err)}`;
+    console.error(reason);
+    return { ok: true, aborted: true, reason, deletedVersions, deletedManifests, deletedMedia: 0 };
   }
   const historyMediaRoot = path.join(historyRoot, 'media');
   const deletedMedia = await pruneMediaTree(historyMediaRoot, historyMediaRoot, retainedRels);
