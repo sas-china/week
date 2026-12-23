@@ -82,11 +82,10 @@ const IMAGE_FORMAT_INFO: Record<'png' | 'jpg', { label: string; desc: string }> 
   jpg: { label: 'JPG', desc: '智能压缩，体积小巧便于分享' },
 };
 
-const HTML_STYLE_INFO: Record<HtmlExportStyle, { label: string; desc: string; tag?: string }> = {
+const HTML_STYLE_INFO: Record<HtmlExportStyle, { label: string; desc: string }> = {
   graph: {
     label: '交互图谱',
     desc: '可滚轮缩放、拖拽平移、切换主视角与查双向称谓',
-    tag: '推荐',
   },
   outline: {
     label: '层级大纲',
@@ -361,11 +360,6 @@ export default function SaveAsDialog({
                   >
                     <span className="saveas-image-format-label">
                       {HTML_STYLE_INFO[s].label}
-                      {HTML_STYLE_INFO[s].tag && (
-                        <em className="saveas-scale-tag" style={{ marginLeft: 6 }}>
-                          {HTML_STYLE_INFO[s].tag}
-                        </em>
-                      )}
                     </span>
                     <span className="saveas-image-format-desc">
                       {HTML_STYLE_INFO[s].desc}

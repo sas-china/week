@@ -613,9 +613,9 @@
 }
 
 .saveas-scale-tag {
-  position: absolute;
-  top: -9px;
-  right: -8px;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
   font-style: normal;
   font-size: 10px;
   line-height: 1;
@@ -623,6 +623,12 @@
   background-color: var(--color-success);
   color: var(--color-text-inverse);
   border-radius: var(--radius-full);
+}
+
+.saveas-scale-option > .saveas-scale-tag {
+  position: absolute;
+  top: -9px;
+  right: -8px;
 }
 
 .saveas-scale-hint {
