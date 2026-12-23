@@ -25,6 +25,8 @@ on:
       - 'nginx.conf'
       - 'Dockerfile'
       - '.dockerignore'
+      - 'VERSION'
+      - 'release-notes.json'
       - 'scripts/**'
       - '.github/workflows/docker.yml'
     tags:
