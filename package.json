@@ -1,15 +1,15 @@
 {
-  "name": "yiranji",
+  "name": "week",
   "private": true,
-  "version": "26.10.29",
-  "description": "谱脉 — 一款现代化的家谱管理桌面应用，基于 Tauri v2 + React 构建。",
+  "version": "0.1.0",
+  "description": "谱脉（Week）网页版 — 基于 React 与 Docker 部署的家谱管理应用。",
   "author": "Week",
   "license": "GPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hcllmsx/yiranji.git"
+    "url": "https://github.com/zhousai20/week.git"
   },
-  "homepage": "https://github.com/hcllmsx/yiranji",
+  "homepage": "https://github.com/zhousai20/week",
   "type": "module",
   "scripts": {
     "dev": "vite",

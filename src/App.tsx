@@ -8,6 +8,7 @@ import AssociatedFileHandler from './components/AssociatedFileHandler';
 import FormatMigrationDialog from './components/FormatMigrationDialog';
 import ProjectLoadingOverlay from './components/ProjectLoadingOverlay';
 import { checkForUpdate } from './utils/updateChecker';
+import { isTauri } from './utils/tauri';
 import { getStartupReleaseNotes } from './utils/whatsNew';
 import { useUpdateStore } from './store/updateStore';
 import { initAppSettings } from './utils/appSettings';
@@ -59,15 +60,18 @@ function App() {
       });
 
     // 发现新版本弹窗优先；若「本次更新内容」还开着，由 store 排队稍后弹出
-    checkForUpdate()
-      .then((result) => {
-        if (result.status === 'update-available' && result.latestVersion) {
-          useUpdateStore.getState().openUpdateDialog(result.latestVersion);
-        }
-      })
-      .catch(() => {
-        // 静默检查失败不提示
-      });
+    // 网页版以镜像更新为准，不检查上游桌面 Release，避免把上游版本号误判为新版本
+    if (isTauri()) {
+      checkForUpdate()
+        .then((result) => {
+          if (result.status === 'update-available' && result.latestVersion) {
+            useUpdateStore.getState().openUpdateDialog(result.latestVersion);
+          }
+        })
+        .catch(() => {
+          // 静默检查失败不提示
+        });
+    }
   }, []);
 
   return (
