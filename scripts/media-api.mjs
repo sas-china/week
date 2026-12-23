@@ -3,7 +3,7 @@
 // 上传后统一在这里转成 MP4(H.264+AAC) / AAC / JPEG，保证任何浏览器都能直接播放。
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 
@@ -90,6 +90,9 @@ function resolveMedia(rawUrl) {
 
 const HISTORY_VERSION_RE = /^v-(\d+)\.yrp$/;
 const HISTORY_MEDIA_MANIFEST_RE = /^v-(\d+)\.media\.json$/;
+// 首次产生附件备份时写入 history/ 的标记，记录「从何时起的版本必须带附件清单」。
+// 名字刻意不匹配上面两个正则，清理时不会被当成版本或清单删掉。
+const HISTORY_BACKUP_MARKER = 'media-backup.marker';
 const HISTORY_API_BODY_LIMIT = 2 * 1024 * 1024;
 // 历史备份比转码接口多收 avatar：头像不做 ffmpeg 转码，但必须随历史版本留存，
 // 否则头像被替换/删除后历史版本只能读到当前 live 文件，甚至导出直接 404
@@ -211,7 +214,23 @@ async function handleHistoryLink(body) {
       console.error('历史附件备份失败:', archive, rel, errText(err));
     }
   }
+  await markHistoryBackupStarted(safeDataPath(archive, 'history'));
   return { ok: true, linked, existing, missing, errors: errors.slice(0, 20) };
+}
+
+/** 只要开始往 history/media 里放备份，就在 history/ 留下标记（已存在则不覆盖，保留最初的时间）。
+ *  标记写失败不影响本次备份，只是清理时少一层「版本缺清单」的检查。 */
+async function markHistoryBackupStarted(historyRoot) {
+  try {
+    await writeFile(
+      path.join(historyRoot, HISTORY_BACKUP_MARKER),
+      JSON.stringify({ version: 1, since: Date.now() }),
+      { flag: 'wx' }
+    );
+  } catch (err) {
+    if (err && err.code === 'EEXIST') return;
+    console.error('历史附件备份标记写入失败:', historyRoot, errText(err));
+  }
 }
 
 async function handleHistoryRestore(body) {
@@ -249,6 +268,38 @@ async function handleHistoryRestore(body) {
     }
   }
   return { ok: true, restored, existing, missing, errors: errors.slice(0, 20) };
+}
+
+/** 读取附件备份标记：没有标记返回 null（升级前的老档案，从未备份过附件）；
+ *  标记读不出来或内容不对时抛错——无法确定哪些版本必须带清单，同样不能继续清理。 */
+async function readBackupMarker(historyRoot) {
+  const abs = path.join(historyRoot, HISTORY_BACKUP_MARKER);
+  let parsed;
+  try {
+    parsed = JSON.parse(await readFile(abs, 'utf8'));
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw new Error(`附件备份标记读取失败: ${errText(err)}`);
+  }
+  if (!Number.isFinite(parsed?.since) || parsed.since <= 0) throw new Error('附件备份标记内容无效');
+  return { since: parsed.since };
+}
+
+/** 标记之后创建的保留版本必须带附件清单：没有清单，prune 无从知道它引用了哪些附件，
+ *  这些附件会被当成孤儿删除。标记之前的版本是老档案，本来就没有清单和备份，不在此列。
+ *  首次备份时的那个版本创建于标记之前，同样被豁免，这是刻意的取舍。 */
+function assertRetainedVersionsHaveManifests(entries, keepTs, marker) {
+  if (!marker) return;
+  const names = new Set(entries);
+  for (const name of names) {
+    const match = HISTORY_VERSION_RE.exec(name);
+    if (!match) continue;
+    const ts = Number(match[1]);
+    if (!keepTs.has(ts) || ts < marker.since) continue;
+    if (!names.has(`v-${ts}.media.json`)) {
+      throw new Error(`保留版本 v-${ts} 缺少附件清单`);
+    }
+  }
 }
 
 /** 读取历史版本的附件清单。任何读取失败都抛错，让 handleHistoryPrune 中止清理。
@@ -308,6 +359,9 @@ async function handleHistoryPrune(body) {
   if (!archive) throw new Error('只允许清理 /data/<档案名>/history');
   if (!Array.isArray(body.keepTs) || body.keepTs.length > 1000) throw new Error('保留版本清单无效');
   const keepTs = new Set(body.keepTs.map((ts) => Number(ts)).filter((ts) => Number.isFinite(ts) && ts > 0));
+  // 空的保留清单意味着删光全部历史版本。前端列目录失败时会算出空的保留集合，
+  // 这里必须拒绝，不能把「不知道该保留谁」当成「谁都不用保留」。
+  if (keepTs.size === 0) throw new Error('保留版本清单为空，已拒绝清理');
   const historyRoot = safeDataPath(archive, 'history');
   let entries;
   try {
@@ -340,15 +394,16 @@ async function handleHistoryPrune(body) {
     }
   }
 
-  // 只有全部保留清单都能完整读出，才允许清理媒体：清单损坏时宁可跳过本次清理，
-  // 也不能把「读不出来」当成「没有引用」，否则 retainedRels 少算会直接变成误删。
+  // 只有「该带清单的版本都带了清单」且全部清单都能完整读出，才允许清理媒体：
+  // 任何一环不可信都宁可跳过本次清理，也不能把「读不出来」当成「没有引用」。
   const retainedRels = new Set();
   try {
+    assertRetainedVersionsHaveManifests(entries, keepTs, await readBackupMarker(historyRoot));
     for (const manifestAbs of retainedManifestPaths) {
       for (const rel of await readManifestRels(manifestAbs)) retainedRels.add(rel);
     }
   } catch (err) {
-    const reason = `清单不可信，跳过历史附件清理: ${errText(err)}`;
+    const reason = `历史附件清单不可信，已跳过本次附件清理: ${errText(err)}`;
     console.error(reason);
     return { ok: true, aborted: true, reason, deletedVersions, deletedManifests, deletedMedia: 0 };
   }
