@@ -1,7 +1,6 @@
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useFamilyStore } from '../store/familyStore';
-import { isTauri, openUrl } from '../utils/tauri';
 import { sha256, grantWebUnlock, grantWebViewUnlock, webUnlockScope, revokeWebUnlock, SKIP_AUTO_OPEN_KEY } from '../utils';
 import { recordAuditLog } from '../utils/auditLog';
 import { formatCleanupBytes } from '../utils/mediaCleanup';
@@ -20,8 +19,6 @@ import { HISTORY_PRUNE_SKIPPED_EVENT, verifyArchiveRecoveryCode, archiveHasRecov
 import { normalizeRecoveryCode } from '../utils/archiveCrypto';
 import './MainLayout.css';
 
-/** 问题反馈表单地址 */
-const FEEDBACK_URL = 'https://docs.qq.com/form/page/DRHJ3bmd6Q3RqaENT';
 /** 连续输错这么多次密码后，解锁弹窗才提供「用恢复代码重置密码」 */
 const RECOVERY_UNLOCK_AFTER = 3;
 
@@ -89,7 +86,7 @@ export default function MainLayout() {
     setHasRecoveryChannel(false);
     setUnlockOpen(true);
     const target = useFamilyStore.getState().serverTarget;
-    if (!isTauri() && target?.kind === 'dir' && target.name) {
+    if (target?.kind === 'dir' && target.name) {
       const name = target.name;
       void archiveHasRecovery(name).then((flag) => {
         if (flag) setHasRecoveryChannel(true);
@@ -238,7 +235,7 @@ export default function MainLayout() {
         const target = useFamilyStore.getState().serverTarget;
         const code = unlockPwd.trim();
         const ok =
-          !isTauri() && target?.kind === 'dir' && target.name
+          target?.kind === 'dir' && target.name
             ? await verifyArchiveRecoveryCode(target.name, code)
             : false;
         if (!ok) {
@@ -267,7 +264,7 @@ export default function MainLayout() {
         if (attempts >= RECOVERY_UNLOCK_AFTER) {
           const target = useFamilyStore.getState().serverTarget;
           const canRecover =
-            !isTauri() && target?.kind === 'dir' && !!target.name
+            target?.kind === 'dir' && !!target.name
               ? await archiveHasRecovery(target.name)
               : false;
           if (canRecover) {
@@ -329,7 +326,7 @@ export default function MainLayout() {
       await recordAuditLog('退出登录', `退出家谱「${project?.meta.familyName || '家谱'}」`, ctx);
       revokeWebUnlock(webUnlockScope(project?.meta.familyName, serverTarget?.name));
       const latest = useFamilyStore.getState();
-      const lockedByPassword = !isTauri() && !!latest.project?.meta.hasPassword;
+      const lockedByPassword = !!latest.project?.meta.hasPassword;
       if (lockedByPassword) {
         latest.setWebLocked(true);
       }
@@ -381,7 +378,7 @@ export default function MainLayout() {
       const preview = historyPreview;
       const restored = await restoreServerHistoryVersion(preview.dirName, preview.versionUrl, preview.keyPassword);
       const hasEditPassword = !!restored.meta.hasPassword && !!restored.meta.passwordHash;
-      if (!isTauri() && hasEditPassword) {
+      if (hasEditPassword) {
         grantWebUnlock(webUnlockScope(restored.meta.familyName, preview.dirName));
       }
       // 只设了只读密码没有编辑密码时，只读密码就是唯一钥匙，恢复后直接可编辑
@@ -494,45 +491,21 @@ export default function MainLayout() {
           )}
         </nav>
 
-        {/* 侧边栏底部：网页版只保留「网页版使用说明」，反馈/仓库入口仅桌面版显示 */}
+        {/* 侧边栏底部：网页版使用说明入口 */}
         <div className="sidebar-footer">
-          {!isTauri() && (
-            <span
-              className="sidebar-web-notice-btn"
-              onClick={() => setShowWebNotice(true)}
-              style={{ cursor: 'pointer' }}
-              role="button"
-              title="网页版使用说明（在线编辑、自动保存到服务器、与桌面版互通）"
-            >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="16" x2="12" y2="12" />
-                <line x1="12" y1="8" x2="12.01" y2="8" />
-              </svg>
-            </span>
-          )}
-          {isTauri() && (
-            <span
-              className="sidebar-feedback-link"
-              onClick={() => openUrl(FEEDBACK_URL)}
-              style={{ cursor: 'pointer' }}
-              role="link"
-              title="问题反馈"
-            >
-              <img src="/feedback.svg" alt="问题反馈" className="sidebar-feedback-icon" />
-            </span>
-          )}
-          {isTauri() && (
-            <span
-              className="sidebar-github-link"
-              onClick={() => openUrl('https://github.com/hcllmsx/yiranji')}
-              style={{ cursor: 'pointer' }}
-              role="link"
-              title="开源仓库：hcllmsx/yiranji 点击前往"
-            >
-              <img src="/github.svg" alt="GitHub" className="sidebar-github-icon" />
-            </span>
-          )}
+          <span
+            className="sidebar-web-notice-btn"
+            onClick={() => setShowWebNotice(true)}
+            style={{ cursor: 'pointer' }}
+            role="button"
+            title="网页版使用说明（在线编辑、自动保存到服务器）"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
+            </svg>
+          </span>
         </div>
       </aside>
 
@@ -573,7 +546,7 @@ export default function MainLayout() {
               </button>
             )}
           </div>
-        ) : !isTauri() && serverTarget?.kind === 'dir' && !project?.meta.viewPasswordHash ? (
+        ) : serverTarget?.kind === 'dir' && !project?.meta.viewPasswordHash ? (
           <div className="web-lock-banner">
             <span className="web-lock-banner-icon">⚠️</span>
             <div className="web-lock-banner-text">

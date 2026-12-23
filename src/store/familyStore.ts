@@ -16,18 +16,6 @@ import {
 } from '../types';
 import { sha256, generateAnonymizedNames, grantWebUnlock, grantWebViewUnlock, webUnlockScope } from '../utils';
 import type { TreeLayoutMode } from '../utils/appPrefs';
-import {
-  isTauri,
-  selectFilePathForSave,
-  saveProjectFile as invokeSaveProjectFile,
-  backupProjectFile,
-  unpackYrj,
-  loadProjectFile,
-  packToYrj,
-  resolveWorkspaceDir,
-  writeBinaryFile,
-} from '../utils/tauri';
-import { rebaseMediaPathsToWorkspace } from '../utils/projectPortable';
 import { recordAuditLog } from '../utils/auditLog';
 import {
   archiveHasRecovery,
@@ -45,16 +33,6 @@ import {
 } from '../utils/archiveCrypto';
 import { saveRecentProjectsList } from '../utils/appSettings';
 import { migrateProjectData, type MigrationReport } from '../utils/dataMigration';
-import {
-  useProjectLoadingStore,
-  type ProjectLoadStage,
-} from './projectLoadingStore';
-
-/** 更新全屏载入画面的阶段文案（未显示时自动忽略） */
-function setLoadStage(stage: ProjectLoadStage) {
-  useProjectLoadingStore.getState().setStage(stage);
-}
-
 // ==================== 持久化工具 ====================
 
 const STORAGE_PREFIX = 'yiranji_project_';
@@ -64,24 +42,11 @@ function saveProject(projectId: string, project: FamilyProject) {
   localStorage.setItem(STORAGE_PREFIX + projectId, JSON.stringify(project));
 }
 
-// 所有工作区保存按调用顺序落盘，切换工程时也能等待此前的自动保存完成。
-let projectSaveQueue: Promise<void> = Promise.resolve();
-function saveProjectFile(workspacePath: string, jsonContent: string): Promise<void> {
-  const task = projectSaveQueue
-    .catch(() => undefined)
-    .then(() => invokeSaveProjectFile(workspacePath, jsonContent));
-  projectSaveQueue = task;
-  return task;
-}
-
-/** 自动持久化：在每次 set() 修改 project 后立即写入（支持 Web 端和 Tauri 端） */
+/** 自动持久化：在每次 set() 修改 project 后立即写入 */
 function autoSave(get: () => FamilyStore) {
-  const { currentProjectId, project, currentFilePath, serverTarget } = get();
+  const { currentProjectId, project, serverTarget } = get();
   if (!currentProjectId || !project) return;
-  if (isTauri() && currentFilePath) {
-    saveProjectFile(currentFilePath, JSON.stringify(project, null, 2))
-      .catch((e) => console.error('自动保存文件失败:', e));
-  } else if (!serverTarget) {
+  if (!serverTarget) {
     // 服务器档案以服务器数据为准，不再把含大体积 base64 的工程冗余写入 localStorage
     try {
       saveProject(currentProjectId, project);
@@ -340,9 +305,6 @@ interface FamilyStore {
   /** 最近一次打开旧档案时的数据迁移报告（有断链才非空） */
   dataMigrationReport: MigrationReport | null;
   clearDataMigrationReport: () => void;
-  /** 旧 project.json 转 YRP 后，原始 JSON 的缓存备份路径。 */
-  formatBackupPath: string | null;
-  clearFormatBackupPath: () => void;
 
   // 开发者工具状态
   isAnonymized: boolean;
@@ -352,15 +314,9 @@ interface FamilyStore {
   createProject: (
     surname: string,
     password?: string,
-    filePath?: string,
     customFamilyName?: string
   ) => Promise<string>;
   openProject: (projectId: string) => boolean;
-  openProjectFromFile: (
-    path: string,
-    password?: string,
-    skipPasswordCheck?: boolean
-  ) => Promise<boolean>;
   importProjectFromJSON: (project: FamilyProject) => Promise<string>;
   saveCustomLayout: (layout: Record<string, { x: number; y: number }>, mode?: TreeLayoutMode) => void;
   clearCustomLayout: (mode?: TreeLayoutMode) => void;
@@ -369,8 +325,6 @@ interface FamilyStore {
   /** 等待尚未落盘的自动保存全部完成（退出登录 / 返回首页前调用） */
   flushPendingSave: () => Promise<void>;
   saveProjectAs: (onProgress?: (stageText: string, fileName?: string) => void) => Promise<boolean>;
-  /** 档案已整体迁移到新的工作区目录后，切换当前指向并刷新最近列表 */
-  relocateProject: (newWorkspacePath: string) => Promise<void>;
   loadRecentProjects: () => void;
   removeRecentProject: (projectId: string, filePath?: string) => void;
 
@@ -433,19 +387,16 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   webLocked: false,
   historyPreview: null,
   dataMigrationReport: null,
-  formatBackupPath: null,
   isAnonymized: false,
   anonymizedNames: {},
 
   clearDataMigrationReport: () => set({ dataMigrationReport: null }),
-  clearFormatBackupPath: () => set({ formatBackupPath: null }),
 
   // ==================== 项目操作 ====================
 
   createProject: async (
     surname: string,
     password?: string,
-    filePath?: string,
     customFamilyName?: string
   ) => {
     const projectId = uuidv4();
@@ -465,25 +416,15 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       persons: {},
     };
 
-    let serverTarget: ServerTarget | null = null;
-
-    if (isTauri() && filePath) {
-      // 必须调用 saveProjectFile 写入到工作文件夹根下的 project.json 中！
-      saveProjectFile(filePath, JSON.stringify(project, null, 2))
-        .catch((e) => console.error('新建时保存 project.json 失败:', e));
-    } else if (!isTauri()) {
-      // 网页版：新建家谱直接写入服务器数据目录（同名目录自动追加序号），避免只存在浏览器里服务器找不到
-      serverTarget = await createServerProjectDir(project, password || undefined);
-      if (password) {
-        grantWebUnlock(webUnlockScope(meta.familyName, serverTarget.name));
-      }
-      try {
-        saveProject(projectId, project);
-      } catch (e) {
-        console.error('新建时写入浏览器缓存失败:', e);
-      }
-    } else {
+    // 新建家谱直接写入服务器数据目录（同名目录自动追加序号），避免只存在浏览器里服务器找不到
+    const serverTarget = await createServerProjectDir(project, password || undefined);
+    if (password) {
+      grantWebUnlock(webUnlockScope(meta.familyName, serverTarget.name));
+    }
+    try {
       saveProject(projectId, project);
+    } catch (e) {
+      console.error('新建时写入浏览器缓存失败:', e);
     }
 
     // 更新最近项目
@@ -494,17 +435,14 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       lastOpenedAt: now,
       projectId,
     };
-    if (filePath) {
-      recentItem.filePath = filePath;
-    }
 
-    const filteredRecent = recent.filter((r) => !filePath || r.filePath !== filePath);
+    const filteredRecent = recent.filter((r) => r.projectId !== projectId);
     filteredRecent.unshift(recentItem);
     saveRecentProjects(filteredRecent.slice(0, 10));
 
     set({
       currentProjectId: projectId,
-      currentFilePath: filePath || null,
+      currentFilePath: null,
       projectPassword: password || null,
       serverTarget,
       project,
@@ -512,11 +450,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       recentProjects: filteredRecent.slice(0, 10),
     });
 
-    const targetText = serverTarget
-      ? `保存至服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`
-      : filePath
-        ? '保存至本地工作区'
-        : '保存至浏览器本地存储';
+    const targetText = `保存至服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`;
     writeAudit(
       get,
       '新建家谱',
@@ -582,120 +516,6 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     return true;
   },
 
-  openProjectFromFile: async (
-    path: string,
-    password?: string,
-    skipPasswordCheck?: boolean
-  ) => {
-    try {
-      let workspacePath = path;
-
-      // 1. 如果用户打开的是 .yrj 文件包，则自动解压至同级同名的工作区文件夹下
-      if (path.toLowerCase().endsWith('.yrj')) {
-        setLoadStage('unpack');
-        const normalized = path.replace(/\\/g, '/');
-        const lastSlash = normalized.lastIndexOf('/');
-        const parentDir = lastSlash !== -1 ? normalized.substring(0, lastSlash) : '.';
-        const fileName = lastSlash !== -1 ? normalized.substring(lastSlash + 1) : normalized;
-        const folderName = fileName.toLowerCase().endsWith('.yrj')
-          ? fileName.substring(0, fileName.length - 4)
-          : fileName;
-
-        workspacePath = await unpackYrj(path, parentDir, folderName, password);
-      } else {
-        // 普通文件夹 / 任意 .json：先规范化成真正包含工程数据的目录
-        // （容忍用户选了上一级目录，或把导出的「某某族谱.json」直接丢进文件夹）
-        setLoadStage('load');
-        workspacePath = await resolveWorkspaceDir(path);
-      }
-      workspacePath = normalizeNativePath(workspacePath);
-
-      // 2. 读取 YRP；旧版标准 JSON 会由后端先备份再自动转换。
-      setLoadStage('load');
-      const loaded = await loadProjectFile(workspacePath);
-      // 格式迁移在密码校验前已由后端完成，备份提示不能因解锁失败而丢失。
-      if (loaded.formatBackupPath) {
-        set({ formatBackupPath: loaded.formatBackupPath });
-      }
-      const rawProject = JSON.parse(loaded.json) as FamilyProject;
-      setLoadStage('prepare');
-      const migration = migrateProjectData(rawProject);
-      let project = migration.project;
-      const migrationReport = migration.report;
-      // 从外部文件/文件夹打开时，总生成新的 projectId，避免与源项目或其他历史记录冲突
-      const projectId = uuidv4();
-
-      // 3. 校验密码保护（当 skipPasswordCheck 为 true 时跳过核验，极速进树）
-      if (project.meta.hasPassword && !skipPasswordCheck) {
-        const inputHash = password ? await sha256(password) : '';
-        if (project.meta.passwordHash && inputHash !== project.meta.passwordHash) {
-          const error = new Error('PASSWORD_REQUIRED_OR_INCORRECT');
-          // 将已解包的工作区路径附带在错误上，避免调用方用 .yrj 路径重试导致二次解包
-          (error as any).workspacePath = workspacePath;
-          throw error;
-        }
-      }
-
-      // 4. 换电脑打开时，project.yrp 里仍是原电脑的绝对路径（如 C:\Users\A\...\media\photo.jpg），
-      //     必须重新指向本机工作区的 media/，否则照片、音频、视频全部显示不出来。
-      let rebasedCount = 0;
-      project = rebaseMediaPathsToWorkspace(project, workspacePath, () => {
-        rebasedCount += 1;
-      });
-
-      // 兼容旧数据 / 脱敏数据中媒体数组可能缺失的情况
-      Object.values(project.persons).forEach((person) => {
-        person.photos = person.photos || [];
-        person.audioFiles = person.audioFiles || [];
-        person.videoFiles = person.videoFiles || [];
-      });
-
-      // 4.5 数据迁移备份：先在 project.yrp 旁复制一份旧版本快照，再落盘新数据
-      if (migrationReport.brokenRelations.length > 0) {
-        try {
-          migrationReport.backupPath = await backupProjectFile(workspacePath, migrationReport.fromVersion);
-        } catch (e) {
-          console.error('迁移前备份 project.yrp 失败:', e);
-        }
-      }
-      if (rebasedCount > 0 || migrationReport.versionBumped) {
-        setLoadStage('save');
-        await saveProjectFile(workspacePath, JSON.stringify(project, null, 2));
-      }
-
-      // 更新最近项目，绑定解压后的工作文件夹路径
-      const recent = getRecentProjects();
-      const filtered = recent.filter((r) => r.filePath !== workspacePath);
-      filtered.unshift({
-        familyName: project.meta.familyName,
-        surname: project.meta.surname,
-        lastOpenedAt: new Date().toISOString(),
-        projectId,
-        filePath: workspacePath,
-      });
-      saveRecentProjects(filtered.slice(0, 10));
-
-      set({
-        currentProjectId: projectId,
-        currentFilePath: workspacePath,
-        projectPassword: password || null,
-        serverTarget: null,
-        project,
-        isDirty: false,
-        recentProjects: filtered.slice(0, 10),
-        dataMigrationReport: migrationReport.brokenRelations.length > 0 ? migrationReport : null,
-      });
-      writeAudit(
-        get,
-        '打开家谱',
-        `打开家谱「${project.meta.familyName}」（工作区：${workspacePath}）${password ? '，已输入编辑密码' : ''}`
-      );
-      return true;
-    } catch (err) {
-      console.error('从工作区加载项目失败:', err);
-      throw err;
-    }
-  },
 
   importProjectFromJSON: async (rawProject: FamilyProject) => {
     const migration = migrateProjectData(rawProject);
@@ -813,12 +633,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   closeProject: () => {
     const state = get();
     if (state.isDirty && state.currentProjectId && state.project) {
-      if (isTauri() && state.currentFilePath) {
-        saveProjectFile(state.currentFilePath, JSON.stringify(state.project, null, 2))
-          .catch((e) => console.error('关闭时保存工作区失败:', e));
-      } else {
-        saveProject(state.currentProjectId, state.project);
-      }
+      saveProject(state.currentProjectId, state.project);
     }
     set({
       currentProjectId: null,
@@ -834,7 +649,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   },
 
   saveCurrentProject: async (options?: { silent?: boolean }) => {
-    const { currentProjectId, project, currentFilePath, serverTarget, projectPassword } = get();
+    const { currentProjectId, project, serverTarget, projectPassword } = get();
     if (!currentProjectId || !project) return;
     const updated = {
       ...project,
@@ -842,59 +657,43 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     };
     const logSave = () => {
       if (options?.silent) return;
-      const where = isTauri() && currentFilePath
-        ? '本地工作区'
-        : serverTarget
-          ? `服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`
-          : '浏览器本地存储';
+      const where = serverTarget
+        ? `服务器${serverTarget.kind === 'dir' ? '目录' : '档案'} ${serverTarget.name}`
+        : '浏览器本地存储';
       writeAudit(get, '保存档案', `保存家谱「${updated.meta.familyName}」到${where}`);
     };
 
-    if (isTauri() && currentFilePath) {
+    // 若当前档案来自服务器，则直接写回服务器（PUT），否则仅存浏览器缓存
+    if (serverTarget) {
+      await enqueueServerSave(async () => {
+        const { saveServerProject } = await import('../utils/serverViewer');
+        await saveServerProject(serverTarget, updated, projectPassword || undefined);
+      });
       try {
-        await saveProjectFile(currentFilePath, JSON.stringify(updated, null, 2));
-        set({ project: updated, isDirty: false });
-        logSave();
-      } catch (err) {
-        console.error('保存工作区 project.yrp 失败:', err);
-        throw err;
+        saveProject(currentProjectId, updated);
+      } catch (e) {
+        // 服务器保存已成功；本地缓存失败（典型为照片 base64 超 localStorage 配额）不应报错
+        console.warn('本地缓存写入失败（服务器已保存）:', e);
       }
     } else {
-      // 网页版：若当前档案来自服务器，则直接写回服务器（PUT），否则仅存浏览器缓存
-      if (serverTarget) {
-        await enqueueServerSave(async () => {
-          const { saveServerProject } = await import('../utils/serverViewer');
-          await saveServerProject(serverTarget, updated, projectPassword || undefined);
-        });
-        try {
-          saveProject(currentProjectId, updated);
-        } catch (e) {
-          // 服务器保存已成功；本地缓存失败（典型为照片 base64 超 localStorage 配额）不应报错
-          console.warn('本地缓存写入失败（服务器已保存）:', e);
-        }
-      } else {
-        try {
-          saveProject(currentProjectId, updated);
-        } catch (e) {
-          console.warn('本地缓存写入失败:', e);
-        }
+      try {
+        saveProject(currentProjectId, updated);
+      } catch (e) {
+        console.warn('本地缓存写入失败:', e);
       }
-      set({ project: updated, isDirty: false });
-      logSave();
     }
+    set({ project: updated, isDirty: false });
+    logSave();
   },
 
   flushPendingSave: async () => {
-    if (isTauri()) {
-      await projectSaveQueue.catch(() => undefined);
-    }
     await flushServerAutoSave(get);
   },
 
   saveProjectAs: async (onProgress?: (stageText: string, fileName?: string) => void) => {
-    const { project, currentFilePath, projectPassword, historyPreview } = get();
+    const { project, projectPassword, historyPreview } = get();
     if (!project) return false;
-    const preview = isTauri() ? null : historyPreview;
+    const preview = historyPreview;
     const safeFilePart = (raw: string) => raw.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, '_').trim();
     const defaultName = preview
       ? `${safeFilePart(project.meta.familyName || '谱脉家谱')}_${safeFilePart(preview.slotLabel)}_${new Date(preview.ts).toISOString().slice(0, 10)}.yrj`
@@ -909,126 +708,36 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       ? projectPassword || preview.keyPassword || archivePassword(preview.dirName) || undefined
       : projectPassword || undefined;
 
-    // 网页版：没有文件系统，直接下载与原版同格式的 .yrj 单文件（含被引用的照片/音频/视频附件）
-    if (!isTauri()) {
-      try {
-        onProgress?.('正在收集照片、视频等附件…', defaultName);
-        const { packProjectMediaForYrjExport } = await import('../utils/serverViewer');
-        const { packed, media } = await packProjectMediaForYrjExport(updated, (done, total) => {
-          if (total > 0) onProgress?.(`正在读取附件 ${done}/${total}…`, defaultName);
-        });
-        const { exportYrjInBrowser } = await import('../utils/yrjBrowser');
-        onProgress?.(
-          media.size > 0
-            ? exportPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…'
-            : exportPassword ? '正在压缩并加密档案…' : '正在压缩并打包档案…',
-          defaultName
-        );
-        await exportYrjInBrowser(packed, defaultName, exportPassword, media);
-        if (!preview) {
-          set({ project: updated, isDirty: false });
-        }
-        writeAudit(
-          get,
-          preview ? '导出历史 YRJ 档案' : '导出 YRJ 档案',
-          preview
-            ? `从历史版本「${preview.slotLabel}」导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`
-            : `导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`,
-          preview ? { kind: 'dir', name: preview.dirName } : undefined
-        );
-        return true;
-      } catch (err) {
-        console.error('浏览器端打包导出 YRJ 失败:', err);
-        throw err;
-      }
-    }
-
-    // 桌面版：弹出对话框让用户指定打包好的 YRJ 文件名及保存位置
-    onProgress?.('请在系统弹窗中选择保存位置并确认…', defaultName);
-    const path = await selectFilePathForSave(defaultName);
-    if (!path) return false;
-
-    const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/);
-    const exportFileName = parts[parts.length - 1] || defaultName;
-
+    // 直接下载与原版同格式的 .yrj 单文件（含被引用的照片/音频/视频附件）
     try {
-      if (currentFilePath) {
-        onProgress?.('正在保存当前工作区工程数据…', exportFileName);
-        // 先确保工作区 project.yrp 处于最新状态
-        await saveProjectFile(currentFilePath, JSON.stringify(updated, null, 2));
-        // 将整个工作区目录（包括 project.yrp 与 media/ 照片）一并进行 ZIP 压缩加密打包导出为单文件
-        onProgress?.(
-          projectPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…',
-          exportFileName
-        );
-        await packToYrj(currentFilePath, path, projectPassword || undefined);
-      } else {
-        onProgress?.('正在打包 YRJ 归档数据…', exportFileName);
-        // 档案还没落地到工作区（极少见）：直接用同一套容器格式写单文件
-        const { buildYrjBytes, bytesToBase64 } = await import('../utils/yrjBrowser');
-        const bytes = await buildYrjBytes(updated, projectPassword || undefined);
-        onProgress?.('正在写入 YRJ 文件…', exportFileName);
-        await writeBinaryFile(path, bytesToBase64(bytes));
-      }
-      onProgress?.('YRJ 档案打包导出完成！', exportFileName);
-
-      set({
-        project: updated,
-        isDirty: false,
+      onProgress?.('正在收集照片、视频等附件…', defaultName);
+      const { packProjectMediaForYrjExport } = await import('../utils/serverViewer');
+      const { packed, media } = await packProjectMediaForYrjExport(updated, (done, total) => {
+        if (total > 0) onProgress?.(`正在读取附件 ${done}/${total}…`, defaultName);
       });
+      const { exportYrjInBrowser } = await import('../utils/yrjBrowser');
+      onProgress?.(
+        media.size > 0
+          ? exportPassword ? '正在压缩并加密档案与媒体文件…' : '正在压缩并打包档案与媒体文件…'
+          : exportPassword ? '正在压缩并加密档案…' : '正在压缩并打包档案…',
+        defaultName
+      );
+      await exportYrjInBrowser(packed, defaultName, exportPassword, media);
+      if (!preview) {
+        set({ project: updated, isDirty: false });
+      }
       writeAudit(
         get,
-        '导出 YRJ 档案',
-        `导出家谱「${updated.meta.familyName}」为 ${exportFileName}${projectPassword ? '（加密）' : ''}`
+        preview ? '导出历史 YRJ 档案' : '导出 YRJ 档案',
+        preview
+          ? `从历史版本「${preview.slotLabel}」导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`
+          : `导出家谱「${updated.meta.familyName}」为 ${defaultName}${exportPassword ? '（加密）' : ''}`,
+        preview ? { kind: 'dir', name: preview.dirName } : undefined
       );
       return true;
     } catch (err) {
-      console.error('打包导出另存为 YRJ 失败:', err);
-      return false;
-    }
-  },
-
-  relocateProject: async (newWorkspacePath: string) => {
-    const { project, currentProjectId, currentFilePath } = get();
-    if (!project || !currentProjectId) return;
-
-    const oldPath = currentFilePath || '';
-
-    // 头像/音视频在 project.yrp 里是绝对路径，内存中的对象也要同步改写前缀
-    let updatedProject = project;
-    if (oldPath && oldPath !== newWorkspacePath) {
-      const fromEscaped = JSON.stringify(oldPath).slice(1, -1);
-      const toEscaped = JSON.stringify(newWorkspacePath).slice(1, -1);
-      try {
-        updatedProject = JSON.parse(
-          JSON.stringify(project).split(fromEscaped).join(toEscaped)
-        ) as FamilyProject;
-      } catch (e) {
-        console.error('迁移后改写内存路径失败:', e);
-        updatedProject = project;
-      }
-    }
-
-    set({
-      project: updatedProject,
-      currentFilePath: newWorkspacePath,
-      isDirty: false,
-    });
-
-    // 最近打开列表里的路径也要指向新位置，否则下次会打开旧目录
-    const recent = getRecentProjects();
-    const target = recent.find((r) => r.projectId === currentProjectId);
-    if (target) {
-      target.filePath = newWorkspacePath;
-      saveRecentProjects(recent);
-      set({ recentProjects: recent });
-    }
-
-    if (isTauri()) {
-      // 立即在新位置落盘一次，确保 project.yrp 与当前内存状态一致
-      await saveProjectFile(newWorkspacePath, JSON.stringify(updatedProject, null, 2));
-    } else {
-      saveProject(currentProjectId, updatedProject);
+      console.error('浏览器端打包导出 YRJ 失败:', err);
+      throw err;
     }
   },
 
@@ -1038,7 +747,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
   // ==================== 元数据操作 ====================
 
   updateMeta: (updates: Partial<FamilyMeta>) => {
-    const { project, currentProjectId, currentFilePath } = get();
+    const { project, currentProjectId } = get();
     if (!project || !currentProjectId) return;
     
     const prevMeta = project.meta;
@@ -1050,7 +759,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
 
     // 同步更新最近打开项目列表中的本条数据
     const recent = getRecentProjects();
-    const targetIdx = recent.findIndex(r => r.projectId === currentProjectId || (currentFilePath && r.filePath === currentFilePath));
+    const targetIdx = recent.findIndex(r => r.projectId === currentProjectId);
     if (targetIdx !== -1) {
       if (updates.familyName) recent[targetIdx].familyName = updates.familyName;
       if (updates.surname) recent[targetIdx].surname = updates.surname;
@@ -1132,7 +841,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
 
     // 只读密码即服务器档案的解密口令：口令一换，服务器上已有的工程数据与日志必须同步换钥，
     // 否则新口令解不开旧密文。换钥失败就整体中止，不改哈希。
-    if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
+    if (serverTarget?.kind === 'dir' && serverTarget.name) {
       const current = archivePassword(serverTarget.name) || oldPassword || '';
       const proof = recoveryProof?.trim() || undefined;
       // 恢复代码只在第一次设置时生成并展示一次，之后不可查看、不可修改：
@@ -1198,7 +907,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     if (newViewPassword) {
       // 只读密码即服务器档案的解密口令：换口令必须把当前档案与日志同步换钥
       //（沿用同一把 DEK，恢复代码包裹原样保留，恢复代码不随口令改变）
-      if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
+      if (serverTarget?.kind === 'dir' && serverTarget.name) {
         const current = archivePassword(serverTarget.name) || '';
         await resealServerArchive(serverTarget, current, newViewPassword, proof, false);
         rememberArchivePassword(serverTarget.name, newViewPassword);
@@ -1207,7 +916,6 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       }
       viewPasswordHash = await sha256(newViewPassword);
     } else if (
-      !isTauri() &&
       serverTarget?.kind === 'dir' &&
       project.meta.viewPasswordHash &&
       !archivePassword(serverTarget.name)
@@ -1240,7 +948,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
       isDirty: true,
     });
 
-    if (!isTauri() && serverTarget?.kind === 'dir' && serverTarget.name) {
+    if (serverTarget?.kind === 'dir' && serverTarget.name) {
       const scope = webUnlockScope(updatedProject.meta.familyName, serverTarget.name);
       grantWebUnlock(scope);
       if (viewPasswordHash) grantWebViewUnlock(scope);

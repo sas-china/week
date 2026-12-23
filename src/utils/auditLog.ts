@@ -3,7 +3,6 @@
 // 服务器档案：日志写入对应家谱数据目录
 //   - 文件夹档案：/data/<家谱目录>/logs.json
 //   - 单文件档案：/data/<档案名>.logs.json
-// 桌面版工作区：<工作区>/logs.json（并镜像一份到本地存储兜底）
 // 其它环境：浏览器本地存储
 // 服务器档案启用了文本加密（本机存有解密口令）时，日志同样密封写入，
 // 否则日志里的成员姓名与来源 IP 会成为密文档案旁边的明文泄露口。
@@ -12,8 +11,6 @@
 
 import type { ServerTarget } from './serverViewer';
 import { getOperatorName } from './appPrefs';
-import { isTauri, convertLocalSrc, writeBinaryFile } from './tauri';
-import { bytesToBase64 } from './yrjBrowser';
 import { fetchArchiveBytes } from './serverViewer';
 import { archivePassword, isDualKeySealed, isSealed, resealSealedBytes, sealBytes } from './archiveCrypto';
 
@@ -54,10 +51,9 @@ export interface AuditLogContext {
 
 interface LogStorage {
   key: string;
-  kind: 'server' | 'workspace' | 'local';
-  /** 服务器 URL 或 Tauri asset URL */
+  kind: 'server' | 'local';
+  /** 服务器 URL */
   url?: string;
-  filePath?: string;
   /** 服务器档案名（目录名/文件名），用于取本机保活的解密口令 */
   targetName?: string;
   localKey: string;
@@ -86,20 +82,6 @@ function resolveStorage(ctx: AuditLogContext): LogStorage {
       targetName: target.name,
       localKey: `week_audit_logs_file_${target.name}`,
       location: `家谱数据目录 ${target.name}.logs.json（${fileUrl}）`,
-    };
-  }
-  const ws = (ctx.workspacePath || '').trim();
-  if (isTauri() && ws) {
-    const normalized = ws.replace(/[\\/]+$/, '');
-    const sep = normalized.includes('\\') ? '\\' : '/';
-    const filePath = `${normalized}${sep}logs.json`;
-    return {
-      key: `workspace:${normalized}`,
-      kind: 'workspace',
-      url: convertLocalSrc(filePath),
-      filePath,
-      localKey: `week_audit_logs_ws_${normalized}`,
-      location: `${filePath}`,
     };
   }
   const fam = ctx.familyName || 'default';
@@ -176,7 +158,6 @@ function getBrowserLabel(ua: string): string {
 }
 
 function getSourceLabel(): string {
-  const env = isTauri() ? '桌面版' : '网页版';
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   let os = '';
   if (/Windows/i.test(ua)) os = 'Windows';
@@ -186,12 +167,10 @@ function getSourceLabel(): string {
   else if (/Linux/i.test(ua)) os = 'Linux';
   // 设备优先于系统：日志里能直接看出是哪台机器/手机操作的
   const who = getDeviceLabel(ua) || os;
-  const parts = [env];
+  const parts = ['网页版'];
   if (who) parts.push(who);
-  if (!isTauri()) {
-    const browser = getBrowserLabel(ua);
-    if (browser) parts.push(browser);
-  }
+  const browser = getBrowserLabel(ua);
+  if (browser) parts.push(browser);
   return parts.join(' · ');
 }
 
@@ -259,15 +238,6 @@ async function readEntries(storage: LogStorage): Promise<AuditLogEntry[]> {
     const text = await readFileText(storage);
     return text ? sanitizeEntries(JSON.parse(text)) : [];
   }
-  if (storage.kind === 'workspace') {
-    try {
-      const text = await readFileText(storage);
-      if (text !== null) return sanitizeEntries(JSON.parse(text));
-    } catch {
-      // 桌面端读取失败时退回本地镜像
-    }
-    return readLocal(storage);
-  }
   return readLocal(storage);
 }
 
@@ -333,12 +303,6 @@ async function writeEntries(
       body,
     });
     if (!res.ok) throw new Error(`写入日志失败（HTTP ${res.status}）`);
-    return;
-  }
-  if (storage.kind === 'workspace') {
-    writeLocal(storage, payload);
-    const text = JSON.stringify(payload, null, 2);
-    await writeBinaryFile(storage.filePath as string, bytesToBase64(new TextEncoder().encode(text)));
     return;
   }
   writeLocal(storage, payload);

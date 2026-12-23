@@ -2,9 +2,7 @@
 //
 // 图片（JPG/PNG）与 HTML 导出共享的逻辑：
 // DOM 画布定位与包围盒计算、品牌标识常量、图片 data URL 化、
-// 二进制 base64 编码、Tauri 原生保存对话框封装。
-
-import { selectExportFilePath, writeBinaryFile, isTauri } from './tauri';
+// 二进制 base64 编码、浏览器下载封装。
 
 // ==================== 品牌标识常量 ====================
 
@@ -123,7 +121,7 @@ export async function fetchAsDataUrl(url: string): Promise<string | null> {
 }
 
 /**
- * 将容器内所有非 data: 的图片（Tauri asset:// 本地头像等）临时预取并替换为
+ * 将容器内所有非 data: 的图片（同源/跨源头像等）临时预取并替换为
  * data URL，确保 html-to-image 内嵌渲染时不会因跨域导致头像空白。
  * 返回恢复函数，导出结束后还原原始 src。
  */
@@ -226,24 +224,14 @@ export function downloadBlob(blob: Blob, fileName: string): void {
 }
 
 /**
- * 导出文件：桌面版弹原生保存对话框，网页版直接下载到浏览器「下载」目录。
- * 用户取消时返回 'cancelled'。
+ * 导出文件：直接下载到浏览器「下载」目录。
  */
 export async function saveExportFile(
   defaultName: string,
-  filterName: string,
-  extensions: string[],
+  _filterName: string,
+  _extensions: string[],
   base64Data: string
 ): Promise<SaveResult> {
-  if (!isTauri()) {
-    // 网页版兜底：浏览器下载（图片 / HTML / JSON 都走这里）
-    downloadBlob(base64ToBlob(base64Data, mimeFromFileName(defaultName)), defaultName);
-    return 'saved';
-  }
-
-  const path = await selectExportFilePath(defaultName, filterName, extensions);
-  if (!path) return 'cancelled';
-
-  await writeBinaryFile(path, base64Data);
+  downloadBlob(base64ToBlob(base64Data, mimeFromFileName(defaultName)), defaultName);
   return 'saved';
 }

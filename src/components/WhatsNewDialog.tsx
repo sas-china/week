@@ -4,8 +4,7 @@ import './UpdateDialog.css';
 
 // Week — 本次更新内容弹窗
 //
-// 升级后首次启动展示当前版本的更新说明，内容随安装包内置，离线可用；
-// 与「发现新版本」弹窗互斥，由 updateStore 统一调度。
+// 升级后首次启动展示当前版本的更新说明，内容随镜像内置，离线可用。
 
 export default function WhatsNewDialog() {
   const { whatsNewNotes, closeWhatsNew } = useUpdateStore();

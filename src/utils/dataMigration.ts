@@ -53,7 +53,7 @@ export interface MigrationReport {
   skippedUnknownAge: number;
   /** 是否修改过关系数据 */
   repaired: boolean;
-  /** Tauri 环境下自动备份文件的绝对路径 */
+  /** 旧版桌面环境自动备份文件的绝对路径（网页版为空） */
   backupPath?: string;
 }
 

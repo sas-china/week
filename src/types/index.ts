@@ -222,7 +222,7 @@ export interface RecentProject {
   familyName: string;
   surname: string;
   lastOpenedAt: string;
-  filePath?: string;          // 将来用于 Tauri 文件路径
+  filePath?: string;          // 预留的本地文件路径（网页版为空）
   projectId: string;          // localStorage key
 }
 

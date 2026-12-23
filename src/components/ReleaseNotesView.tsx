@@ -1,10 +1,9 @@
-import type { ReleaseNoteSection } from '../utils/updateChecker';
+import type { ReleaseNoteSection } from '../utils/releaseNotes';
 import './ReleaseNotesView.css';
 
 // Week — 更新内容列表
 //
-// 「发现新版本」与「本次更新内容」两个弹窗共用：
-// 按 release-notes.json 的分类渲染标题 + 条目列表，超长时在块内滚动。
+// 「本次更新内容」弹窗使用：按 release-notes.json 的分类渲染标题 + 条目列表，超长时在块内滚动。
 
 interface ReleaseNotesViewProps {
   sections: ReleaseNoteSection[];

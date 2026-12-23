@@ -1,13 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useFamilyStore } from '../store/familyStore';
 import {
-  isTauri,
-  selectFilePathForSaveZip,
-  writeBinaryFile,
-  getAppLogs,
-  openUrl,
-} from '../utils/tauri';
-import {
   getTreeLayoutMode,
   setTreeLayoutMode,
   getLockPersonPositions,
@@ -28,8 +21,6 @@ import {
 import { startMediaCleanup, formatCleanupBytes } from '../utils/mediaCleanup';
 import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { subscribeSettings } from '../utils/appSettings';
-import { checkForUpdate } from '../utils/updateChecker';
-import { useUpdateStore } from '../store/updateStore';
 import { createAnonymizedExport, sha256 } from '../utils';
 import { verifyArchiveRecoveryCode } from '../utils/serverViewer';
 import RecoveryPrintPortal from '../components/RecoveryPrintPortal';
@@ -63,8 +54,8 @@ export default function SettingsPage() {
     return false;
   };
 
-  /** 只有服务器文件夹档案才有恢复代码（桌面版与服务器单文件档案不涉及） */
-  const recoveryTarget = !isTauri() && serverTarget?.kind === 'dir' ? serverTarget.name : '';
+  /** 只有服务器文件夹档案才有恢复代码（服务器单文件档案不涉及） */
+  const recoveryTarget = serverTarget?.kind === 'dir' ? serverTarget.name : '';
 
   const [activeTab, setActiveTabState] = useState<SettingsTab>(() => sessionActiveTab);
   const setActiveTab = (tab: SettingsTab) => {
@@ -86,7 +77,6 @@ export default function SettingsPage() {
   const [recoveryCodeModal, setRecoveryCodeModal] = useState<{ code: string } | null>(null);
   const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const [isExporting, setIsExporting] = useState(false);
-  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
 
   // 家谱树节点布局（全局偏好）：classic=经典模式，aligned=同辈齐平
   const [treeLayoutMode, setTreeLayoutModeState] = useState<TreeLayoutMode>(() => getTreeLayoutMode());
@@ -454,7 +444,7 @@ export default function SettingsPage() {
         recoveryProofRef.current || undefined
       );
       showToast(
-        !isTauri() && serverTarget?.kind === 'dir'
+        serverTarget?.kind === 'dir'
           ? '只读密码已设置，本家谱的文字数据已在服务器上加密保存'
           : '只读密码设置成功！',
         'success'
@@ -530,72 +520,24 @@ export default function SettingsPage() {
 
       if (folder) {
         folder.file('project.json', JSON.stringify(anonProject, null, 2));
-
-        const logs = await getAppLogs();
-        if (logs.length > 0) {
-          const logsFolder = folder.folder('logs');
-          if (logsFolder) {
-            logs.forEach((log) => {
-              logsFolder.file(log.filename, log.content);
-            });
-          }
-        }
       }
 
       const zipBlob = await zip.generateAsync({ type: 'blob' });
 
-      if (isTauri()) {
-        const savePath = await selectFilePathForSaveZip(`${curFamilyName}_脱敏数据.zip`);
-        if (!savePath) {
-          setIsExporting(false);
-          return;
-        }
-        const arrayBuffer = await zipBlob.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
-        let binary = '';
-        for (let i = 0; i < bytes.length; i++) {
-          binary += String.fromCharCode(bytes[i]);
-        }
-        const base64 = btoa(binary);
-        await writeBinaryFile(savePath, base64);
-        showToast('脱敏数据已成功导出！', 'success');
-      } else {
-        const url = URL.createObjectURL(zipBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${curFamilyName}_脱敏数据.zip`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        showToast('脱敏数据已成功导出下载', 'success');
-      }
+      const url = URL.createObjectURL(zipBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${curFamilyName}_脱敏数据.zip`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('脱敏数据已成功导出下载', 'success');
     } catch (err: any) {
       console.error('导出脱敏数据失败:', err);
       setMessage({ text: `导出失败：${err?.message || '未知错误'}`, type: 'error' });
     } finally {
       setIsExporting(false);
-    }
-  };
-
-  // -------------------- 检查更新 --------------------
-  const handleCheckUpdate = async () => {
-    if (isCheckingUpdate) return;
-    setIsCheckingUpdate(true);
-    try {
-      const result = await checkForUpdate();
-      if (result.status === 'update-available' && result.latestVersion) {
-        useUpdateStore.getState().openUpdateDialog(result.latestVersion);
-      } else if (result.status === 'up-to-date') {
-        showToast(`当前已是最新版本（v${__APP_VERSION__}）`, 'success');
-      } else {
-        showToast('检查更新失败，请检查网络连接后重试', 'error');
-      }
-    } catch (err) {
-      console.error('检查更新失败:', err);
-      showToast('检查更新失败，请检查网络连接后重试', 'error');
-    } finally {
-      setIsCheckingUpdate(false);
     }
   };
 
@@ -988,7 +930,7 @@ export default function SettingsPage() {
                         <div className="status-text">
                           <strong>已设置只读密码</strong>
                           <p>
-                            {isTauri() || serverTarget?.kind !== 'dir'
+                            {serverTarget?.kind !== 'dir'
                               ? '打开本家谱需要输入密码：设置了编辑密码时，只读密码仅可浏览、编辑密码可编辑；未设置编辑密码时，输入只读密码即可编辑。'
                               : '打开本家谱必须输入此密码：家谱文字、历史版本与操作日志已用它加密保存在服务器。忘记后可在打开时连续输错 3 次密码，改用首次设置时生成的恢复代码重置只读密码和编辑密码（恢复代码不保存在本机）；修改只读密码不会改变恢复代码。'}
                           </p>
@@ -1016,7 +958,7 @@ export default function SettingsPage() {
                         <div className="status-text">
                           <strong>未设置只读密码</strong>
                           <p>
-                            {isTauri() || serverTarget?.kind !== 'dir'
+                            {serverTarget?.kind !== 'dir'
                               ? '任何人打开本家谱都会直接进入只读浏览（编辑仍需编辑密码）。'
                               : '任何人打开本家谱都能直接读到文字数据。设置只读密码后，家谱文字会以它加密保存（至少 4 位），照片视频仍按原样存放。'}
                           </p>
@@ -1295,52 +1237,6 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
-
-      {/* 纯净页脚（桌面版保留版本与链接；网页版只保留侧边栏「网页版使用说明」入口） */}
-      {isTauri() && (
-      <footer className="settings-about-footer">
-        <div className="settings-footer-update-line">
-          <span>谱脉 v{__APP_VERSION__}</span>
-          <span className="footer-dot">·</span>
-          <button
-            type="button"
-            className="footer-link-btn"
-            onClick={handleCheckUpdate}
-            disabled={isCheckingUpdate}
-          >
-            {isCheckingUpdate ? '⏳ 检查中…' : '检查更新'}
-          </button>
-        </div>
-        <div className="settings-footer-links-line">
-          <button
-            type="button"
-            className="footer-link-btn"
-            onClick={() => openUrl('https://space.bilibili.com/255947051')}
-          >
-            作者B站
-          </button>
-          <span className="footer-dot">·</span>
-          <button
-            type="button"
-            className="footer-link-btn"
-            onClick={() => openUrl('https://github.com/hcllmsx/yiranji')}
-          >
-            GitHub 仓库
-          </button>
-          <span className="footer-dot">·</span>
-          <button
-            type="button"
-            className="footer-link-btn"
-            onClick={() => openUrl('https://docs.qq.com/form/page/DRHJ3bmd6Q3RqaENT')}
-          >
-            我要反馈
-          </button>
-        </div>
-        <div className="settings-footer-copyright">
-          © 2026 Week · 基于 GPL-3.0 协议开源
-        </div>
-      </footer>
-      )}
     </div>
   );
 }

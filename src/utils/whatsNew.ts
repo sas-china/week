@@ -1,7 +1,7 @@
 // Week — 本次更新内容
 //
-// release-notes.json 随安装包一起打包，因此升级后首次启动无需联网即可展示
-// 当前版本的更新说明。启动时对比 settings.json 里记录的上次运行版本：
+// release-notes.json 随镜像一起打包，因此升级后首次启动无需联网即可展示
+// 当前版本的更新说明。启动时对比本地设置里记录的上次运行版本：
 // - 无记录且本机没有历史使用痕迹：视为全新安装，只记录版本、不打扰；
 // - 无记录但存在最近项目：是引入版本记录机制之前的老用户，按升级处理；
 // - 与上次相同：不展示；
@@ -9,7 +9,7 @@
 // 说明文件缺失或版本不匹配（如改完 VERSION 还没重新生成）则跳过展示。
 
 import bundledNotes from '../../release-notes.json';
-import type { ReleaseNotes, ReleaseNoteSection } from './updateChecker';
+import type { ReleaseNotes, ReleaseNoteSection } from './releaseNotes';
 import { getAppPrefs, saveAppPrefs } from './appPrefs';
 
 /** 校验并规范化随包内置的说明数据 */

@@ -2,13 +2,8 @@ import { lazy, Suspense, useEffect, useRef } from 'react';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import WelcomePage from './pages/WelcomePage';
 import MainLayout from './components/MainLayout';
-import UpdateDialog from './components/UpdateDialog';
 import WhatsNewDialog from './components/WhatsNewDialog';
-import AssociatedFileHandler from './components/AssociatedFileHandler';
-import FormatMigrationDialog from './components/FormatMigrationDialog';
 import ProjectLoadingOverlay from './components/ProjectLoadingOverlay';
-import { checkForUpdate } from './utils/updateChecker';
-import { isTauri } from './utils/tauri';
 import { getStartupReleaseNotes } from './utils/whatsNew';
 import { useUpdateStore } from './store/updateStore';
 import { initAppSettings } from './utils/appSettings';
@@ -47,7 +42,7 @@ function App() {
     if (didSilentCheckRef.current) return;
     didSilentCheckRef.current = true;
 
-    // 设置从磁盘加载完成后再判断版本变化，避免读到旧缓存
+    // 设置从本地存储加载完成后再判断版本变化
     initAppSettings()
       .then(() => {
         const notes = getStartupReleaseNotes();
@@ -58,28 +53,11 @@ function App() {
       .catch(() => {
         // 设置读取失败时跳过本次更新说明，不影响启动
       });
-
-    // 发现新版本弹窗优先；若「本次更新内容」还开着，由 store 排队稍后弹出
-    // 网页版以镜像更新为准，不检查上游桌面 Release，避免把上游版本号误判为新版本
-    if (isTauri()) {
-      checkForUpdate()
-        .then((result) => {
-          if (result.status === 'update-available' && result.latestVersion) {
-            useUpdateStore.getState().openUpdateDialog(result.latestVersion);
-          }
-        })
-        .catch(() => {
-          // 静默检查失败不提示
-        });
-    }
   }, []);
 
   return (
     <BrowserRouter>
-      <AssociatedFileHandler />
       <ProjectLoadingOverlay />
-      <FormatMigrationDialog />
-      <UpdateDialog />
       <WhatsNewDialog />
       <Routes>
         <Route path="/" element={<WelcomePage />} />

@@ -1,23 +1,10 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useFamilyStore } from '../store/familyStore';
-import {
-  isTauri,
-  selectFilePathForOpen,
-  isYrjFileEncrypted,
-  selectProjectParentDir,
-  createProjectWorkspace,
-  deleteProjectWorkspaceFromDisk,
-  openUrl,
-  installSampleWorkspace,
-} from '../utils/tauri';
 import { recordAuditLog } from '../utils/auditLog';
-import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjProjectAsServerDir, fetchServerHistoryInfo, loadServerHistoryVersion, type ServerProjectEntry, type ServerTarget, type ServerUnlockMode, type ServerHistorySlot } from '../utils/serverViewer';
+import { fetchServerProjects, loadServerProject, createServerProjectDir, unpackYrjBytes, saveYrjProjectAsServerDir, fetchServerHistoryInfo, loadServerHistoryVersion, type ServerProjectEntry, type ServerUnlockMode, type ServerHistorySlot } from '../utils/serverViewer';
 import { normalizeRecoveryCode } from '../utils/archiveCrypto';
-import { getDefaultSaveDir, shouldShowSampleEntry, dismissSampleEntry } from '../utils/appPrefs';
-import { subscribeSettings } from '../utils/appSettings';
 import { sha256, grantWebUnlock, grantWebViewUnlock, webUnlockScope, SKIP_AUTO_OPEN_KEY } from '../utils';
-import { beginProjectLoad, endProjectLoad } from '../store/projectLoadingStore';
 import RecoveryResetModal from '../components/RecoveryResetModal';
 import RecoveryAfterUseModal from '../components/RecoveryAfterUseModal';
 import type { FamilyProject } from '../types';
@@ -38,7 +25,7 @@ function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode, viaR
   const scope = webUnlockScope(project.meta?.familyName, store.serverTarget?.name);
   const hasEditPassword = !!project.meta?.hasPassword && !!project.meta?.passwordHash;
   const hasViewPassword = !!project.meta?.viewPasswordHash;
-  if (!isTauri() && !viaRecovery) {
+  if (!viaRecovery) {
     if (unlock === 'edit' && hasEditPassword) {
       // 打开即取得编辑权限，记录解锁状态供刷新后保活
       grantWebUnlock(scope);
@@ -48,7 +35,7 @@ function applyWebReadOnly(project: FamilyProject, unlock: ServerUnlockMode, viaR
       grantWebViewUnlock(scope);
     }
   }
-  const locked = !isTauri() && unlock === 'view';
+  const locked = unlock === 'view';
   useFamilyStore.setState({ webLocked: locked });
 }
 
@@ -56,11 +43,6 @@ export default function WelcomePage() {
   const navigate = useNavigate();
   const {
     createProject,
-    openProject,
-    openProjectFromFile,
-    recentProjects,
-    loadRecentProjects,
-    removeRecentProject,
     importProjectFromJSON,
     setServerTarget,
   } = useFamilyStore();
@@ -69,14 +51,6 @@ export default function WelcomePage() {
   const [surname, setSurname] = useState('');
   const [familyName, setFamilyName] = useState('');
   const [password, setPassword] = useState('');
-  // 新建档案的父目录：优先使用"设置 → 档案存储"里配置的默认位置
-  const [selectedParentDir, setSelectedParentDir] = useState(() => getDefaultSaveDir());
-
-  // 密码解锁相关
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
-  const [pendingOpenPath, setPendingOpenPath] = useState<string | null>(null);
-  const [unlockPassword, setUnlockPassword] = useState('');
-  const [unlockError, setUnlockError] = useState('');
 
   // 密码确认对话框（创建时）
   const [showPwdConfirmDialog, setShowPwdConfirmDialog] = useState(false);
@@ -129,24 +103,13 @@ export default function WelcomePage() {
   const [yrjUnlockPassword, setYrjUnlockPassword] = useState('');
   const [yrjUnlockError, setYrjUnlockError] = useState('');
 
-  // 是否在首页显示「示例家谱」按钮（首次未点过，或升级新版本后显示）
-  const [showSampleButton, setShowSampleButton] = useState(() => shouldShowSampleEntry(__APP_VERSION__));
-
-  useEffect(() => {
-    setShowSampleButton(shouldShowSampleEntry(__APP_VERSION__));
-    return subscribeSettings(() => {
-      setShowSampleButton(shouldShowSampleEntry(__APP_VERSION__));
-    });
-  }, []);
-
   // 自定义对话框相关
   const [dialog, setDialog] = useState<{
     show: boolean;
-    type: 'alert' | 'confirm';
+    type: 'alert';
     title: string;
     message: string;
     onConfirm?: () => void;
-    onCancel?: () => void;
   }>({
     show: false,
     type: 'alert',
@@ -167,24 +130,6 @@ export default function WelcomePage() {
     });
   };
 
-  const showCustomConfirm = (message: string, onConfirm: () => void, title = '确认') => {
-    setDialog({
-      show: true,
-      type: 'confirm',
-      title,
-      message,
-      onConfirm: () => {
-        onConfirm();
-        setDialog(prev => ({ ...prev, show: false }));
-      },
-      onCancel: () => setDialog(prev => ({ ...prev, show: false }))
-    });
-  };
-
-  useEffect(() => {
-    loadRecentProjects();
-  }, [loadRecentProjects]);
-
   // 网页查看器：拉取服务器数据目录中的家谱清单
   const refreshServerProjects = async () => {
     setServerLoading(true);
@@ -201,9 +146,7 @@ export default function WelcomePage() {
   };
 
   useEffect(() => {
-    if (!isTauri()) {
-      refreshServerProjects();
-    }
+    refreshServerProjects();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -457,15 +400,10 @@ export default function WelcomePage() {
       const { importGedcomBytes } = await import('../utils/gedcom');
       const baseName = file.name.replace(/\.ged$/i, '').trim();
       const { project } = importGedcomBytes(bytes, baseName ? { familyName: baseName } : {});
-      let target: ServerTarget | null = null;
-      if (!isTauri()) {
-        target = await createServerProjectDir(project);
-      }
+      const target = await createServerProjectDir(project);
       await importProjectFromJSON(project);
-      if (target) {
-        setServerTarget(target);
-        applyWebReadOnly(project, 'edit');
-      }
+      setServerTarget(target);
+      applyWebReadOnly(project, 'edit');
       void recordAuditLog(
         '导入 GEDCOM',
         `导入 GEDCOM 文件「${file.name}」为新家谱「${project.meta.familyName}」${target ? `，保存至服务器目录 ${target.name}` : ''}`,
@@ -486,16 +424,11 @@ export default function WelcomePage() {
 
   // 首页导入 YRJ 档案：解包（加密档案需先输入密码），展开为服务器文件夹档案并打开
   const finishYrjImport = async (fileName: string, project: FamilyProject, pwd?: string) => {
-    let target: ServerTarget | null = null;
-    if (!isTauri()) {
-      target = await saveYrjProjectAsServerDir(fileName, project);
-    }
+    const target = await saveYrjProjectAsServerDir(fileName, project);
     await importProjectFromJSON(project);
-    if (target) {
-      setServerTarget(target);
-      if (pwd) useFamilyStore.setState({ projectPassword: pwd });
-      applyWebReadOnly(project, 'edit');
-    }
+    setServerTarget(target);
+    if (pwd) useFamilyStore.setState({ projectPassword: pwd });
+    applyWebReadOnly(project, 'edit');
     setPendingYrjImport(null);
     setYrjUnlockPassword('');
     setYrjUnlockError('');
@@ -591,38 +524,13 @@ export default function WelcomePage() {
   };
 
   const doCreate = async (surnameVal: string, finalFamilyName: string, pwd?: string) => {
-    let workspacePath: string | undefined = undefined;
-    if (isTauri()) {
-      // 未显式选择时，回退到设置里的默认保存位置，避免"必须先选目录"的拦路提示
-      const parentDir = selectedParentDir || getDefaultSaveDir();
-      if (!parentDir) {
-        showCustomAlert("请选择家谱保存位置目录！");
-        return;
-      }
-      if (pwd && pwd.length < 4) {
-        showCustomAlert("设置的加密密码不能少于 4 位！");
-        return;
-      }
-      try {
-        workspacePath = await createProjectWorkspace(parentDir, finalFamilyName);
-      } catch (e) {
-        showCustomAlert(`创建家谱文件夹失败: ${e}`);
-        return;
-      }
-    } else {
-      if (pwd && pwd.length < 4) {
-        showCustomAlert("设置的加密密码不能少于 4 位！");
-        return;
-      }
+    if (pwd && pwd.length < 4) {
+      showCustomAlert("设置的加密密码不能少于 4 位！");
+      return;
     }
 
     try {
-      const projectId = await createProject(
-        surnameVal,
-        pwd || undefined,
-        workspacePath,
-        finalFamilyName
-      );
+      const projectId = await createProject(surnameVal, pwd || undefined, finalFamilyName);
       if (projectId) {
         setShowCreateModal(false);
         navigate('/tree');
@@ -631,252 +539,6 @@ export default function WelcomePage() {
       showCustomAlert(`创建家谱失败：${e?.message || e}`);
     }
   };
-
-  // 统一打开文件方法
-  const handleOpenFile = async () => {
-    try {
-      const path = await selectFilePathForOpen();
-      if (!path) return; // 用户取消
-
-      const isPackage = path.toLowerCase().endsWith('.yrj');
-      if (isPackage) {
-        const isEncrypted = await isYrjFileEncrypted(path);
-        if (isEncrypted) {
-          setPendingOpenPath(path);
-          setUnlockPassword('');
-          setUnlockError('');
-          setShowPasswordModal(true);
-          return;
-        }
-      }
-
-      // 解包 .yrj / 读取工作区期间显示全屏载入画面，避免界面看起来像卡死
-      await beginProjectLoad(path, isPackage ? 'unpack' : 'load');
-      try {
-        const success = await openProjectFromFile(path);
-        if (success) navigate('/tree');
-      } catch (err: any) {
-        if (err.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
-          endProjectLoad(true);
-          // 优先使用已解包的工作区路径，避免用 .yrj 路径重试时触发二次解包
-          setPendingOpenPath(err.workspacePath || path);
-          setUnlockPassword('');
-          setUnlockError('');
-          setShowPasswordModal(true);
-        } else {
-          throw err;
-        }
-      } finally {
-        endProjectLoad();
-      }
-    } catch (e) {
-      endProjectLoad(true);
-      showCustomAlert(`打开工程文件失败: ${e}`);
-    }
-  };
-
-  // 直接打开家谱文件夹目录
-  const handleOpenFolder = async () => {
-    try {
-      const path = await selectProjectParentDir(selectedParentDir || getDefaultSaveDir() || null);
-      if (!path) return; // 用户取消
-
-      await beginProjectLoad(path, 'load');
-      try {
-        const success = await openProjectFromFile(path);
-        if (success) navigate('/tree');
-      } catch (err: any) {
-        if (err.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
-          endProjectLoad(true);
-          setPendingOpenPath(err.workspacePath || path);
-          setUnlockPassword('');
-          setUnlockError('');
-          setShowPasswordModal(true);
-        } else {
-          endProjectLoad(true);
-          showCustomAlert(`该文件夹不是有效的谱脉家谱工作区（${err.message || err}）`);
-        }
-      } finally {
-        endProjectLoad();
-      }
-    } catch (e) {
-      endProjectLoad(true);
-      showCustomAlert(`打开家谱文件夹失败: ${e}`);
-    }
-  };
-
-
-  // 打开随软件发布的示例家谱
-  const handleOpenSample = async () => {
-    try {
-      dismissSampleEntry(__APP_VERSION__);
-      setShowSampleButton(false);
-      await beginProjectLoad('示例家谱', 'install');
-      try {
-        const path = await installSampleWorkspace();
-        const success = await openProjectFromFile(path);
-        if (success) navigate('/tree');
-      } finally {
-        endProjectLoad();
-      }
-    } catch (e) {
-      endProjectLoad(true);
-      showCustomAlert(`打开示例家谱失败: ${e}`);
-    }
-  };
-
-  // 解锁并打开
-  const handleUnlockConfirm = async () => {
-    if (!pendingOpenPath) return;
-    setUnlockError('');
-    const targetPath = pendingOpenPath;
-    const trimmedPassword = unlockPassword.trim();
-    await beginProjectLoad(
-      targetPath,
-      targetPath.toLowerCase().endsWith('.yrj') ? 'unpack' : 'load'
-    );
-    try {
-      const success = await openProjectFromFile(
-        targetPath,
-        trimmedPassword,
-        false
-      );
-      if (success) {
-        setShowPasswordModal(false);
-        setPendingOpenPath(null);
-        navigate('/tree');
-      }
-    } catch (e: any) {
-      endProjectLoad(true);
-      console.error('解锁失败详情:', e);
-      if (e.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
-        setUnlockError('密码错误，请重新输入');
-      } else {
-        setUnlockError(`解锁失败: ${e.message || e}`);
-      }
-    } finally {
-      endProjectLoad();
-    }
-  };
-
-  // 从磁盘永久删除家谱文件夹
-  const handleDeleteFromDisk = (item: typeof recentProjects[0]) => {
-    const isDisk = isTauri() && Boolean(item.filePath);
-    const targetPath = item.filePath || '浏览器本地缓存';
-
-    const message = isDisk
-      ? `确定要从磁盘永久删除家谱“${item.familyName}”的文件夹吗？\n\n文件路径：\n${targetPath}\n\n注意：此操作将永久删除该文件夹及其所有内容（包括全部谱系数据、照片和多媒体文件），不可撤销！`
-      : `确定要永久删除家谱“${item.familyName}”吗？\n\n注意：当前处于网页版，此操作将清除浏览器中保存的该家谱全部本地数据，不可撤销！`;
-
-    showCustomConfirm(
-      message,
-      async () => {
-        try {
-          if (isDisk && item.filePath) {
-            await deleteProjectWorkspaceFromDisk(item.filePath);
-          } else {
-            try {
-              localStorage.removeItem('yiranji_project_' + item.projectId);
-            } catch {}
-          }
-          removeRecentProject(item.projectId, item.filePath);
-          showCustomAlert(`已成功删除家谱“${item.familyName}”！`, '删除成功');
-        } catch (err: any) {
-          showCustomAlert(`删除家谱文件夹失败: ${err?.message || err}`, '删除失败');
-        }
-      },
-      '从磁盘删除家谱文件夹'
-    );
-  };
-
-  // 最近项目点击
-  const handleOpenRecent = async (item: typeof recentProjects[0]) => {
-    if (item.filePath && isTauri()) {
-      // 本地文件模式
-      try {
-        const isPackage = item.filePath.toLowerCase().endsWith('.yrj');
-        // 只有以 .yrj 结尾的文件包才需要做加密检测及密码弹窗
-        if (isPackage) {
-          const isEncrypted = await isYrjFileEncrypted(item.filePath);
-          if (isEncrypted) {
-            setPendingOpenPath(item.filePath);
-            setUnlockPassword('');
-            setUnlockError('');
-            setShowPasswordModal(true);
-            return;
-          }
-        }
-
-        await beginProjectLoad(item.filePath, isPackage ? 'unpack' : 'load');
-        try {
-          // 从最近项目进入，直接跳过密码核验，免除重复输入！
-          const success = await openProjectFromFile(item.filePath, undefined, true);
-          if (success) navigate('/tree');
-        } catch (err: any) {
-          if (err.message === 'PASSWORD_REQUIRED_OR_INCORRECT') {
-            endProjectLoad(true);
-            setPendingOpenPath(err.workspacePath || item.filePath);
-            setUnlockPassword('');
-            setUnlockError('');
-            setShowPasswordModal(true);
-          } else {
-            throw err;
-          }
-        } finally {
-          endProjectLoad();
-        }
-      } catch (e) {
-        endProjectLoad(true);
-        showCustomAlert(`打开最近的工程文件失败，文件可能已被移动或删除: ${e}`);
-      }
-    } else {
-      // 降级为 Web localStorage 模式
-      const success = openProject(item.projectId);
-      if (success) navigate('/tree');
-    }
-  };
-
-  const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-
-    // 如果是未来时间，或者极其接近
-    if (diffMs <= 0) return '刚刚';
-
-    const diffMins = Math.floor(diffMs / (1000 * 60));
-    const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
-    const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-    if (diffMins < 1) {
-      return '刚刚';
-    }
-    if (diffMins < 60) {
-      return `${diffMins}分钟前`;
-    }
-    if (diffHours < 24) {
-      return `${diffHours}小时前`;
-    }
-    if (diffDays <= 3) {
-      return `${diffDays}天前`;
-    }
-
-    // 超过3天且是同一年
-    if (date.getFullYear() === now.getFullYear()) {
-      return `${date.getMonth() + 1}月${date.getDate()}日`;
-    }
-
-    // 去年或更早
-    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
-  };
-
-  // 打开记录一多就单列排下去会把首屏撑得很长，按数量切成两列 / 三列
-  const recentColumnsClass =
-    recentProjects.length >= 9
-      ? 'welcome-recent--cols-3'
-      : recentProjects.length >= 4
-        ? 'welcome-recent--cols-2'
-        : '';
 
   return (
     <div className="welcome-page">
@@ -900,8 +562,6 @@ export default function WelcomePage() {
             <span>新建家谱</span>
           </button>
 
-          {!isTauri() && (
-            <>
               <button
                 className="welcome-btn-open"
                 type="button"
@@ -944,39 +604,7 @@ export default function WelcomePage() {
                   handleYrjFileSelected(file);
                 }}
               />
-            </>
-          )}
 
-          {isTauri() ? (
-            <>
-              <button
-                className="welcome-btn-open"
-                onClick={handleOpenFolder}
-                style={{ width: '220px', display: 'inline-flex', justifyContent: 'center', marginTop: '4px' }}
-              >
-                <span>📂</span>
-                <span>打开文件夹</span>
-              </button>
-              <button
-                className="welcome-btn-open"
-                onClick={handleOpenFile}
-                style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
-              >
-                <span>📜</span>
-                <span>打开 YRJ 档案</span>
-              </button>
-              {showSampleButton && (
-                <button
-                  className="welcome-btn-open"
-                  onClick={handleOpenSample}
-                  style={{ width: '220px', display: 'inline-flex', justifyContent: 'center' }}
-                >
-                  <span>📖</span>
-                  <span>示例家谱</span>
-                </button>
-              )}
-            </>
-          ) : (
             <>
               <div className="viewer-panel">
                 <div className="viewer-panel-header">
@@ -1058,105 +686,10 @@ export default function WelcomePage() {
                 网页版支持在线编辑，修改会自动保存回服务器，刷新即可看到
               </div>
             </>
-          )}
         </div>
 
-        {/* 最近项目（仅桌面版本地工作区使用；网页版以服务器档案列表 + 历史版本代替） */}
-        {isTauri() && recentProjects.length > 0 && (
-          <div className={`welcome-recent ${recentColumnsClass}`}>
-            <div className="welcome-recent-title">最近打开</div>
-            <div className="welcome-recent-list">
-              {recentProjects.map((item) => (
-                <div
-                  key={item.projectId + (item.filePath || '')}
-                  className="welcome-recent-item-container"
-                >
-                  <button
-                    className="welcome-recent-item"
-                    onClick={() => handleOpenRecent(item)}
-                  >
-                    <div className="welcome-recent-item-icon">📜</div>
-                    <div className="welcome-recent-item-info" style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', width: '100%' }}>
-                        <span className="welcome-recent-item-name" style={{ margin: 0 }}>{item.familyName}</span>
-                        <span style={{ fontSize: '11px', color: 'var(--color-text-tertiary)', fontWeight: 'normal', flexShrink: 0 }}>
-                          {formatDate(item.lastOpenedAt)}
-                        </span>
-                      </div>
-                      <div
-                        className="welcome-recent-item-date"
-                        style={{
-                          marginTop: '4px',
-                          color: 'var(--color-text-tertiary)',
-                          fontSize: '11px',
-                          wordBreak: 'break-all',
-                          whiteSpace: 'normal',
-                          lineHeight: '1.4'
-                        }}
-                        title={item.filePath || '缓存保存'}
-                      >
-                        {item.filePath || '缓存保存'}
-                      </div>
-                    </div>
-                  </button>
-                  <div className="welcome-recent-actions">
-                    <button
-                      type="button"
-                      className="welcome-recent-action-btn welcome-recent-remove-btn"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        showCustomConfirm(
-                          `确定要从打开记录中移除家谱“${item.familyName}”吗？\n（不会删除您的磁盘物理文件夹）`,
-                          () => removeRecentProject(item.projectId, item.filePath),
-                          '移除打开记录'
-                        );
-                      }}
-                      title="仅从记录中移除（保留磁盘文件）"
-                    >
-                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      className="welcome-recent-action-btn welcome-recent-disk-delete-btn"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        handleDeleteFromDisk(item);
-                      }}
-                      title="从磁盘永久删除家谱文件夹"
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <polyline points="3 6 5 6 21 6"></polyline>
-                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                        <line x1="10" y1="11" x2="10" y2="17"></line>
-                        <line x1="14" y1="11" x2="14" y2="17"></line>
-                      </svg>
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* 版本信息仅桌面版显示；网页版只保留侧边栏「网页版使用说明」入口 */}
-      {isTauri() && (
-        <div className="welcome-version">
-          <span
-            onClick={() => openUrl('https://github.com/hcllmsx/yiranji')}
-            style={{ cursor: 'pointer' }}
-            role="link"
-            title="开源仓库：hcllmsx/yiranji 点击前往"
-          >
-            谱脉
-          </span> v{__APP_VERSION__}
-        </div>
-      )}
 
       {/* 新建家谱模态框 */}
       {showCreateModal && (
@@ -1193,41 +726,6 @@ export default function WelcomePage() {
                 </div>
               </div>
 
-              {isTauri() && (
-                <div className="form-group">
-                  <label className="form-label">保存位置</label>
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    <input
-                      type="text"
-                      className="form-input"
-                      value={selectedParentDir}
-                      placeholder="请点击右侧按钮选择保存目录"
-                      readOnly
-                      style={{ flex: 1, background: 'var(--color-bg-input)', cursor: 'default' }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={async () => {
-                        const dir = await selectProjectParentDir(selectedParentDir || getDefaultSaveDir() || null);
-                        if (dir) setSelectedParentDir(dir);
-                      }}
-                      style={{ padding: '0 16px', fontSize: '18px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-                      title="选择保存位置目录"
-                    >
-                      📂
-                    </button>
-                  </div>
-                  {selectedParentDir && surname.trim() && (
-                    <div className="form-hint" style={{ color: 'var(--color-text-secondary)', marginTop: '8px' }}>
-                      将自动创建子文件夹：
-                      <strong style={{ color: 'var(--color-accent)' }}>
-                        ~/{familyName.trim() || `${surname.trim()}氏-谱脉`}
-                      </strong>
-                    </div>
-                  )}
-                </div>
-              )}
 
               <div className="form-group">
                 <label className="form-label">访问密码（可选）</label>
@@ -1247,7 +745,7 @@ export default function WelcomePage() {
               <button
                 className="btn btn-primary"
                 onClick={handleCreate}
-                disabled={!surname.trim() || (isTauri() && !selectedParentDir)}
+                disabled={!surname.trim()}
               >
                 创建
               </button>
@@ -1257,43 +755,6 @@ export default function WelcomePage() {
       )}
 
       {/* 解锁密码模态框 */}
-      {showPasswordModal && (
-        <div className="modal-overlay">
-          <div className="modal animate-scale-in" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>密码解锁</h3>
-            </div>
-            <div className="modal-body">
-              <div className="form-group">
-                <label className="form-label">该工程文件已受密码保护，请输入密码：</label>
-                <input
-                  type="password"
-                  className="form-input"
-                  placeholder="访问密码"
-                  value={unlockPassword}
-                  onChange={(e) => setUnlockPassword(e.target.value)}
-                  autoFocus
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleUnlockConfirm(); }}
-                />
-                {unlockError && (
-                  <div className="form-hint" style={{ color: 'red', marginTop: '8px' }}>
-                    {unlockError}
-                  </div>
-                )}
-              </div>
-
-            </div>
-            <div className="modal-footer">
-              <button className="btn btn-secondary" onClick={() => { setShowPasswordModal(false); setPendingOpenPath(null); }}>
-                取消
-              </button>
-              <button className="btn btn-primary" onClick={handleUnlockConfirm}>
-                确定解锁
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {/* 网页查看器：加密档案解锁 */}
       {pendingServerEntry && (
         <div className="modal-overlay">
@@ -1664,11 +1125,6 @@ export default function WelcomePage() {
               {dialog.message}
             </div>
             <div className="modal-footer" style={{ gap: '12px' }}>
-              {dialog.type === 'confirm' && (
-                <button className="btn btn-secondary" onClick={dialog.onCancel}>
-                  取消
-                </button>
-              )}
               <button className="btn btn-primary" onClick={dialog.onConfirm}>
                 确定
               </button>

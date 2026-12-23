@@ -35,7 +35,7 @@ import {
   hasManualOrder,
   type SiblingOrderMap,
 } from '../utils/siblingOrder';
-import { convertLocalSrc, canDisplaySrc } from '../utils/tauri';
+import { convertLocalSrc, canDisplaySrc } from '../utils/browser';
 import {
   getTreeLayoutMode,
   setTreeLayoutMode,

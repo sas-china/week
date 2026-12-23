@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { lockBodyScroll } from '../utils/bodyScrollLock';
-import { convertLocalSrc } from '../utils/tauri';
+import { convertLocalSrc } from '../utils/browser';
 import './AvatarCropModal.css';
 
 interface AvatarCropModalProps {
