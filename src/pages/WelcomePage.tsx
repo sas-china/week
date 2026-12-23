@@ -543,7 +543,7 @@ export default function WelcomePage() {
   return (
     <div className="welcome-page">
       {/* 装饰文字 */}
-      <div className="welcome-decoration">纪</div>
+      <div className="welcome-decoration">Week</div>
 
       <div className="welcome-content">
         <div className="welcome-logo">

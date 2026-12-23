@@ -134,9 +134,16 @@
   padding: var(--space-4) var(--space-5);
   border-top: 1px solid var(--color-border-light);
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
   align-items: center;
   gap: var(--space-2);
+}
+
+.sidebar-version {
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+  letter-spacing: 0.05em;
+  user-select: text;
 }
 
 .sidebar-github-link,

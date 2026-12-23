@@ -491,8 +491,9 @@ export default function MainLayout() {
           )}
         </nav>
 
-        {/* 侧边栏底部：网页版使用说明入口 */}
+        {/* 侧边栏底部：版本号与网页版使用说明入口 */}
         <div className="sidebar-footer">
+          <span className="sidebar-version">V{__APP_VERSION__}</span>
           <span
             className="sidebar-web-notice-btn"
             onClick={() => setShowWebNotice(true)}
