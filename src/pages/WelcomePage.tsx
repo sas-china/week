@@ -427,8 +427,13 @@ export default function WelcomePage() {
     const target = await saveYrjProjectAsServerDir(fileName, project, pwd);
     await importProjectFromJSON(project);
     setServerTarget(target);
-    if (pwd) useFamilyStore.setState({ projectPassword: pwd });
-    applyWebReadOnly(project, 'edit');
+    // 1.0.1 起 YRJ 用只读密码加密以通过服务器目录的 viewPasswordHash 校验，
+    // 所以导入时的口令不一定是编辑密码。按哈希判定真实权限，与重新打开服务器档案时
+    // resolveUnlockMode 的结果保持一致：双密码档案只输只读密码时不能获得编辑权。
+    const editHash = project.meta?.hasPassword ? project.meta.passwordHash : undefined;
+    const isEditPwd = !!pwd && !!editHash && (await sha256(pwd)) === editHash;
+    if (isEditPwd) useFamilyStore.setState({ projectPassword: pwd });
+    applyWebReadOnly(project, isEditPwd || !editHash ? 'edit' : 'view');
     setPendingYrjImport(null);
     setYrjUnlockPassword('');
     setYrjUnlockError('');
