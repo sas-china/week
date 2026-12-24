@@ -693,6 +693,7 @@ html.near-scrollbar::-webkit-scrollbar-thumb {
   color: var(--color-text-secondary);
   line-height: 1.6;
   margin-bottom: var(--space-6);
+  white-space: pre-line;
 }
 
 .custom-dialog-buttons {

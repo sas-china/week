@@ -459,7 +459,7 @@ export default function SettingsPage() {
   };
 
   const handleRemoveViewPassword = () => {
-    if (blockedByLock()) return;
+    if (blockedByLock() || project.meta.hasPassword) return;
     ownerPasswordRef.current = '';
     recoveryProofRef.current = '';
     setDialogPassword('');
@@ -468,7 +468,7 @@ export default function SettingsPage() {
       show: true,
       title: '取消只读密码',
       message:
-        '确认取消只读密码吗？取消后任何人都能直接打开此家谱，服务器上的文字数据也会改回明文保存；之前已加密的历史版本会保留，但要用取消前的只读密码才能打开。',
+        '⚠️ 解密档案有泄露家族信息的风险⚠️\n确认继续？',
       requirePassword: true,
       onConfirm: async (pswd?: string) => {
         if (!(await verifyOwnerPassword(pswd))) {
@@ -943,13 +943,15 @@ export default function SettingsPage() {
                           >
                             修改只读密码
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-ghost danger-text-hover"
-                            onClick={handleRemoveViewPassword}
-                          >
-                            取消只读密码
-                          </button>
+                          {!project.meta.hasPassword && (
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost danger-text-hover"
+                              onClick={handleRemoveViewPassword}
+                            >
+                              取消只读密码
+                            </button>
+                          )}
                         </div>
                       </div>
                     ) : (
