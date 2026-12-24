@@ -468,7 +468,7 @@ export default function SettingsPage() {
       show: true,
       title: '取消只读密码',
       message:
-        '⚠️ 解密档案有泄露家族信息的风险\n取消后家谱资料明文存服务器，确认已备份？',
+        '⚠️ 解密档案有泄露家族信息的风险⚠️\n确认继续？',
       requirePassword: true,
       onConfirm: async (pswd?: string) => {
         if (!(await verifyOwnerPassword(pswd))) {
