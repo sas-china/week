@@ -469,21 +469,32 @@ export default function SettingsPage() {
       title: '取消只读密码',
       message:
         '⚠️ 解密档案有泄露家族信息的风险⚠️\n确认继续？',
-      requirePassword: true,
-      onConfirm: async (pswd?: string) => {
-        if (!(await verifyOwnerPassword(pswd))) {
-          setDialogPasswordError('密码错误，请重试');
-          return false;
-        }
-        try {
-          await changeViewPassword(null, pswd || ownerPasswordRef.current);
-          showToast('已取消只读密码', 'success');
-          setShowViewPasswordSection(false);
-          return true;
-        } catch {
-          setDialogPasswordError('操作失败，请重试');
-          return false;
-        }
+      confirmText: '确定',
+      onConfirm: async () => {
+        setDialogPassword('');
+        setDialogPasswordError('');
+        setDialog({
+          show: true,
+          title: '验证身份',
+          message: '取消只读密码前，请先输入当前只读密码以确认身份（也可以输入恢复代码）。',
+          requirePassword: true,
+          onConfirm: async (pswd?: string) => {
+            if (!(await verifyOwnerPassword(pswd))) {
+              setDialogPasswordError('密码错误，请重试');
+              return false;
+            }
+            try {
+              await changeViewPassword(null, pswd || ownerPasswordRef.current);
+              showToast('已取消只读密码', 'success');
+              setShowViewPasswordSection(false);
+              return true;
+            } catch {
+              setDialogPasswordError('操作失败，请重试');
+              return false;
+            }
+          },
+        });
+        return false;
       },
     });
   };

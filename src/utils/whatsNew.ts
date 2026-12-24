@@ -6,7 +6,7 @@
 // - 无记录且本机没有历史使用痕迹：视为全新安装，只记录版本、不打扰；
 // - 无记录但存在最近项目：是引入版本记录机制之前的老用户，按升级处理；
 // - 与上次相同：不展示；
-// - 检测到升级：展示上次版本之后的各版本说明（新到旧）并记录当前版本。
+// - 检测到升级：展示 1.0.0 以来的完整版本说明（新到旧）并记录当前版本。
 // 说明文件缺失或版本不匹配（如改完 VERSION 还没重新生成）则跳过展示。
 
 import bundledNotes from '../../release-notes.json';
@@ -62,13 +62,13 @@ function hasLocalHistory(): boolean {
   }
 }
 
-/** 只保留上次版本之后的更新（新到旧）；上次版本无法解析时保留全部 */
-function filterVersions(notes: ReleaseNotes, previousVersion?: string): ReleaseNotes {
-  const min = previousVersion?.trim();
-  const validMin = min && /^\d+(\.\d+)*$/.test(min) ? min : null;
-  const versions = validMin
-    ? notes.versions.filter((v) => compareVersions(v.version, validMin) > 0)
-    : notes.versions;
+/** 更新记录从 1.0.0 起展示完整历史（新到旧） */
+const CHANGELOG_START_VERSION = '1.0.0';
+
+function filterVersions(notes: ReleaseNotes): ReleaseNotes {
+  const versions = notes.versions.filter(
+    (v) => compareVersions(v.version, CHANGELOG_START_VERSION) >= 0
+  );
   return {
     version: notes.version,
     versions: versions.length > 0 ? versions : notes.versions.slice(0, 1),
@@ -97,5 +97,5 @@ export function getStartupReleaseNotes(): ReleaseNotes | null {
 
   saveAppPrefs({ ...prefs, lastRunVersion: currentVersion });
   const notes = getBundledReleaseNotes();
-  return notes ? filterVersions(notes, previousVersion) : null;
+  return notes ? filterVersions(notes) : null;
 }
