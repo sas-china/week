@@ -9,9 +9,10 @@ interface ReleaseNotesViewProps {
   sections: ReleaseNoteSection[];
 }
 
-export default function ReleaseNotesView({ sections }: ReleaseNotesViewProps) {
+/** 仅渲染分类标题 + 条目列表，供按版本号分组的弹窗复用 */
+export function ReleaseNotesSections({ sections }: ReleaseNotesViewProps) {
   return (
-    <div className="release-notes">
+    <>
       {sections.map((section) => (
         <div className="release-notes-section" key={section.title}>
           <div className="release-notes-title">{section.title}</div>
@@ -22,6 +23,14 @@ export default function ReleaseNotesView({ sections }: ReleaseNotesViewProps) {
           </ul>
         </div>
       ))}
+    </>
+  );
+}
+
+export default function ReleaseNotesView({ sections }: ReleaseNotesViewProps) {
+  return (
+    <div className="release-notes">
+      <ReleaseNotesSections sections={sections} />
     </div>
   );
 }

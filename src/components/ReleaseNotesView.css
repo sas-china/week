@@ -33,3 +33,18 @@
 .release-notes-list li {
   margin: 2px 0;
 }
+
+/* 按版本号分组展示时，每个版本一块 */
+.whats-new-version + .whats-new-version {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border-light);
+}
+
+.whats-new-version-title {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--color-accent);
+  margin-bottom: var(--space-2);
+}
