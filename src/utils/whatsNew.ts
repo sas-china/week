@@ -1,12 +1,12 @@
 // Week — 本次更新内容
 //
-// release-notes.json 随镜像一起打包，按版本号归类保存各版本更新说明，
-// 因此升级后首次启动无需联网即可展示，且跨版本升级时会按版本分组列出。
+// release-notes.json 随镜像一起打包，保存当前版本的更新说明，
+// 因此升级后首次启动无需联网即可展示。
 // 启动时对比本地设置里记录的上次运行版本：
 // - 无记录且本机没有历史使用痕迹：视为全新安装，只记录版本、不打扰；
 // - 无记录但存在最近项目：是引入版本记录机制之前的老用户，按升级处理；
 // - 与上次相同：不展示；
-// - 检测到升级：展示 1.0.0 以来的完整版本说明（新到旧）并记录当前版本。
+// - 检测到升级：只展示当前版本的更新说明并记录当前版本。
 // 说明文件缺失或版本不匹配（如改完 VERSION 还没重新生成）则跳过展示。
 
 import bundledNotes from '../../release-notes.json';
@@ -62,16 +62,12 @@ function hasLocalHistory(): boolean {
   }
 }
 
-/** 更新记录从 1.0.0 起展示完整历史（新到旧） */
-const CHANGELOG_START_VERSION = '1.0.0';
-
+/** 更新记录只展示当前版本 */
 function filterVersions(notes: ReleaseNotes): ReleaseNotes {
-  const versions = notes.versions.filter(
-    (v) => compareVersions(v.version, CHANGELOG_START_VERSION) >= 0
-  );
+  const current = notes.versions.find((v) => v.version === notes.version);
   return {
     version: notes.version,
-    versions: versions.length > 0 ? versions : notes.versions.slice(0, 1),
+    versions: current ? [current] : notes.versions.slice(0, 1),
   };
 }
 
