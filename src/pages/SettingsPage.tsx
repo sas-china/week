@@ -18,6 +18,7 @@ import {
   AUDIT_LOG_LIMIT,
   type AuditLogEntry,
 } from '../utils/auditLog';
+import { getIpLocationLabel, resolveIpLocation } from '../utils/ipGeo';
 import { startMediaCleanup, formatCleanupBytes } from '../utils/mediaCleanup';
 import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { subscribeSettings } from '../utils/appSettings';
@@ -98,6 +99,7 @@ export default function SettingsPage() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState('');
+  const [ipGeoLabels, setIpGeoLabels] = useState<Record<string, string>>({});
 
   const refreshAuditLogs = async (silent = false) => {
     const s = useFamilyStore.getState();
@@ -130,6 +132,50 @@ export default function SettingsPage() {
     return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, onUpdated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverTarget, currentFilePath, project?.meta.familyName]);
+
+  // 解析日志中出现的 IP 归属地：内网地址本地直接标注，公网 IP 异步查询并缓存
+  useEffect(() => {
+    const visible = auditLogs.slice().reverse().slice(0, 200);
+    const ips = Array.from(new Set(visible.map((entry) => entry.ip).filter((ip) => ip && ip !== '未知')));
+    if (!ips.length) return;
+    let cancelled = false;
+    const ready: Record<string, string> = {};
+    const pending: string[] = [];
+    for (const ip of ips) {
+      const known = getIpLocationLabel(ip);
+      if (known) ready[ip] = known;
+      else pending.push(ip);
+    }
+    if (Object.keys(ready).length > 0) {
+      setIpGeoLabels((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [ip, label] of Object.entries(ready)) {
+          if (next[ip] !== label) {
+            next[ip] = label;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (!pending.length) return;
+    void (async () => {
+      const worker = async () => {
+        while (!cancelled) {
+          const ip = pending.shift();
+          if (!ip) return;
+          const label = await resolveIpLocation(ip);
+          if (cancelled || !label) continue;
+          setIpGeoLabels((prev) => (prev[ip] === label ? prev : { ...prev, [ip]: label }));
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [auditLogs]);
 
   // 换家谱时自动署名跟着变；手动指定过就不再覆盖
   const operatorFamilyKey = project?.meta.familyName || '';
@@ -1169,6 +1215,7 @@ export default function SettingsPage() {
                   <p className="dev-tool-desc">
                     自动记录新建、导入、保存、人员与亲属关系修改、清理无用媒体等操作，每条包含修改人、日期时间、操作内容、登录 IP 与来源设备（系统 / 机型 / 浏览器），
                     保存在当前家谱数据目录中，最多保留最近 {AUDIT_LOG_LIMIT} 条。
+                    登录 IP 会同时显示对应的归属地（支持 IPv4 与 IPv6，内网与本机地址直接标注，公网 IP 通过在线接口查询并缓存在本机）。
                     未填写署名时，修改人按「家谱名称宗亲-4 位数字」生成（如 测试家谱宗亲-1234），后缀本机随机一次后固定沿用。
                   </p>
                   <div className="audit-operator-row">
@@ -1230,7 +1277,10 @@ export default function SettingsPage() {
                             <div className="audit-log-content">{entry.content}</div>
                             <div className="audit-log-foot">
                               <span>修改人：{entry.operator}</span>
-                              <span>登录 IP：{entry.ip}</span>
+                              <span className="audit-log-ip">
+                                登录 IP：{entry.ip}
+                                {ipGeoLabels[entry.ip] ? `（${ipGeoLabels[entry.ip]}）` : ''}
+                              </span>
                               {entry.source && <span>来源：{entry.source}</span>}
                             </div>
                           </div>

@@ -13,6 +13,7 @@ import type { ServerTarget } from './serverViewer';
 import { getOperatorName } from './appPrefs';
 import { fetchArchiveBytes } from './serverViewer';
 import { archivePassword, isDualKeySealed, isSealed, resealSealedBytes, sealBytes } from './archiveCrypto';
+import { normalizeIp } from './ipGeo';
 
 export const AUDIT_LOG_LIMIT = 3000;
 export const AUDIT_LOG_UPDATED_EVENT = 'week:audit-log-updated';
@@ -110,10 +111,11 @@ export function getClientIp(force = false): Promise<string> {
         const res = await fetch('/api/client-ip', { cache: 'no-store' });
         if (!res.ok) return '';
         const data = (await res.json()) as { ip?: unknown; xff?: unknown };
-        const xff = typeof data.xff === 'string' ? data.xff.split(',')[0].trim() : '';
+        const xff = typeof data.xff === 'string'
+          ? data.xff.split(',').map((part) => part.trim()).find(Boolean) || ''
+          : '';
         const direct = typeof data.ip === 'string' ? data.ip.trim() : '';
-        const candidate = xff || direct;
-        return /^[0-9a-fA-F:.]+$/.test(candidate) ? candidate : '';
+        return normalizeIp(xff) || normalizeIp(direct);
       } catch {
         return '';
       }

@@ -1,6 +1,17 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "versions": [
+    {
+      "version": "2.1.0",
+      "sections": [
+        {
+          "title": "功能新增",
+          "items": [
+            "操作日志中的登录 IP 新增归属地显示，同时支持 IPv4 与 IPv6；内网与本机地址直接标注，公网 IP 归属地查询后缓存在本机。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2.0.0",
       "sections": [

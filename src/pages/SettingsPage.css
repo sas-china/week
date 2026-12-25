@@ -925,6 +925,10 @@
   color: var(--color-text-tertiary);
 }
 
+.audit-log-ip {
+  word-break: break-all;
+}
+
 @media (max-width: 720px) {
   .cleanup-info-row {
     flex-direction: column;
