@@ -1,6 +1,7 @@
 // Week — 登录 IP 归属地（同时支持 IPv4 与 IPv6）
 //
-// 内网 / 本机 / 保留地址在本地直接判定；公网 IP 通过 ipwho.is 查询中文归属地，
+// 内网 / 本机 / 保留地址在本地直接判定；公网 IP 通过同源 /api/ip-geo
+// 查询容器内 ip2region 离线库（IPv4 + IPv6，不向第三方发送 IP），
 // 结果按 IP 缓存在 localStorage，避免反复请求。
 
 export type IpKind = 'public' | 'local' | 'private' | 'reserved';
@@ -18,7 +19,7 @@ const KIND_LABELS: Record<Exclude<IpKind, 'public'>, string> = {
   reserved: '保留地址',
 };
 
-const CACHE_KEY = 'week_ip_geo_cache_v1';
+const CACHE_KEY = 'week_ip_geo_cache_v2';
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const FAIL_TTL_MS = 2 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
@@ -223,37 +224,17 @@ function readCachedLabel(ip: string): string {
   return entry.label;
 }
 
-function formatGeoLabel(data: Record<string, unknown>): string {
-  const parts: string[] = [];
-  const append = (value: unknown) => {
-    if (typeof value !== 'string') return;
-    const text = value.trim();
-    if (text && !parts.includes(text)) parts.push(text);
-  };
-  append(data.country);
-  append(data.region);
-  append(data.city);
-  const conn = data.connection;
-  if (conn && typeof conn === 'object') {
-    const connection = conn as Record<string, unknown>;
-    append(connection.isp);
-    append(connection.org);
-  }
-  return parts.join(' · ');
-}
-
 async function fetchGeoLabel(ip: string): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
   try {
-    const res = await fetch(`https://ipwho.is/${ip}?lang=zh-CN`, {
+    const res = await fetch(`/api/ip-geo?ip=${encodeURIComponent(ip)}`, {
       signal: controller.signal,
       cache: 'no-store',
     });
     if (!res.ok) return '';
-    const data = (await res.json()) as Record<string, unknown>;
-    if (!data || data.success !== true) return '';
-    return formatGeoLabel(data);
+    const data = (await res.json()) as { label?: unknown };
+    return typeof data?.label === 'string' ? data.label.trim() : '';
   } catch {
     return '';
   } finally {
