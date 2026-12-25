@@ -15,7 +15,7 @@ const IPGEO_FILES = [
   { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
   { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
 ];
-const IPGEO_DOWNLOAD_TIMEOUT_MS = 60_000;
+const IPGEO_DOWNLOAD_TIMEOUT_MS = 600_000;
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -598,11 +598,15 @@ async function ensureIpGeoFile(file) {
   // 无 curl 时退回 Node 内置 fetch。
   let useFetch = false;
   try {
-    const args = ['-fsSL', '--connect-timeout', '15', '--max-time', '120', '-D', `${target}.headers`, '-o', tmp];
+    const args = [
+      '-fsSL', '--connect-timeout', '20', '--max-time', '600',
+      '--retry', '2', '--retry-delay', '2',
+      '-D', `${target}.headers`, '-o', tmp,
+    ];
     if (meta.etag) args.push('-H', `If-None-Match: ${meta.etag}`);
     if (meta.lastModified) args.push('-H', `If-Modified-Since: ${meta.lastModified}`);
     args.push(url);
-    await execFileAsync('curl', args, { timeout: IPGEO_DOWNLOAD_TIMEOUT_MS + 15_000 });
+    await execFileAsync('curl', args, { timeout: IPGEO_DOWNLOAD_TIMEOUT_MS + 30_000 });
     headerText = await readFile(`${target}.headers`, 'utf8');
     const m = headerText.match(/^HTTP\/[\d.]+\s+(\d{3})/m);
     status = m ? Number(m[1]) : 200;
