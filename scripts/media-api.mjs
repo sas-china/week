@@ -1,13 +1,21 @@
 // Week — 容器内媒体转码服务（与 nginx 同容器，只监听 127.0.0.1，由 nginx 反代 /api/media/）
 // 浏览器普遍不能解码 H.265/HEVC 视频、ALAC/FLAC 音频、HEIC 照片，手机拍的基本都是这些；
 // 上传后统一在这里转成 MP4(H.264+AAC) / AAC / JPEG，保证任何浏览器都能直接播放。
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 
 const DATA_ROOT = path.resolve(process.env.YRJ_DATA_ROOT || '/data');
+const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/tmp/ip2region');
+const IP2REGION_DATA_URL = (process.env.IP2REGION_DATA_URL || 'https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data').replace(/\/$/, '');
+const IPGEO_FILES = [
+  { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
+  { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
+];
+const IPGEO_DOWNLOAD_TIMEOUT_MS = 60_000;
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -569,9 +577,137 @@ function sweepJobs() {
   }
 }
 
+// ---- IP 归属地离线查询（ip2region 双栈 xdb，Apache-2.0）----
+// xdb 不打包进镜像：每次容器启动时从官方源检查并下载最新版本到 IPGEO_DIR（默认 /tmp/ip2region），
+// 用 ETag / Last-Modified 避免重复下载；下载失败时沿用上次文件或降级返回空 label，不影响主服务。
+let ipGeoQuery = null;
+
+const execFileAsync = promisify(execFile);
+
+async function ensureIpGeoFile(file) {
+  const target = path.join(IPGEO_DIR, file.name);
+  const tmp = `${target}.part`;
+  const metaPath = path.join(IPGEO_DIR, `${file.name}.meta.json`);
+  let meta = {};
+  try { meta = JSON.parse(await readFile(metaPath, 'utf8')); } catch {}
+  const url = `${IP2REGION_DATA_URL}/${file.name}`;
+  let status = 200;
+  let headerText = '';
+
+  // 优先用 curl：原生遵循 HTTP(S)_PROXY 等代理环境变量，适合 NAS/代理环境；
+  // 无 curl 时退回 Node 内置 fetch。
+  let useFetch = false;
+  try {
+    const args = ['-fsSL', '--connect-timeout', '15', '--max-time', '120', '-D', `${target}.headers`, '-o', tmp];
+    if (meta.etag) args.push('-H', `If-None-Match: ${meta.etag}`);
+    if (meta.lastModified) args.push('-H', `If-Modified-Since: ${meta.lastModified}`);
+    args.push(url);
+    await execFileAsync('curl', args, { timeout: IPGEO_DOWNLOAD_TIMEOUT_MS + 15_000 });
+    headerText = await readFile(`${target}.headers`, 'utf8');
+    const m = headerText.match(/^HTTP\/[\d.]+\s+(\d{3})/m);
+    status = m ? Number(m[1]) : 200;
+  } catch (err) {
+    if (err?.code === 'ENOENT') useFetch = true;
+    else throw err;
+  }
+
+  if (!useFetch) {
+    await rm(`${target}.headers`, { force: true });
+    if (status === 304) {
+      await rm(tmp, { force: true });
+      return;
+    }
+    if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
+    const st = await stat(tmp);
+    if (st.size < file.minSize) throw new Error(`文件异常过小（${st.size} 字节）`);
+    await rename(tmp, target);
+  } else {
+    const headers = {};
+    if (meta.etag) headers['If-None-Match'] = meta.etag;
+    if (meta.lastModified) headers['If-Modified-Since'] = meta.lastModified;
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(IPGEO_DOWNLOAD_TIMEOUT_MS) });
+    if (res.status === 304) return;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < file.minSize) throw new Error(`文件异常过小（${buf.length} 字节）`);
+    await writeFile(tmp, buf);
+    await rename(tmp, target);
+    headerText = [...res.headers].map(([k, v]) => `${k}: ${v}`).join('\n');
+  }
+
+  const etag = (headerText.match(/^etag:\s*(.+)$/im) || [])[1]?.trim() || '';
+  const lastModified = (headerText.match(/^last-modified:\s*(.+)$/im) || [])[1]?.trim() || '';
+  await writeFile(metaPath, JSON.stringify({ etag, lastModified, size: (await stat(target)).size, time: Date.now() }));
+}
+
+async function refreshIpGeo() {
+  await mkdir(IPGEO_DIR, { recursive: true });
+  const warnings = [];
+  for (const file of IPGEO_FILES) {
+    try {
+      await ensureIpGeoFile(file);
+    } catch (err) {
+      warnings.push(`${file.name}: ${err?.message || err}`);
+    }
+  }
+  const databases = {};
+  for (const [family, file] of [[4, IPGEO_FILES[0]], [6, IPGEO_FILES[1]]]) {
+    const target = path.join(IPGEO_DIR, file.name);
+    try {
+      await stat(target);
+      databases[family] = { format: 'xdb', path: target };
+    } catch {}
+  }
+  if (!Object.keys(databases).length) throw new Error(`缺少 xdb 文件（${warnings.join('; ')}）`);
+  const { IP2Region } = await import('ip2region/node');
+  const next = await IP2Region.open({ databases });
+  const prev = ipGeoQuery;
+  ipGeoQuery = next;
+  if (prev) { try { prev.close(); } catch {} }
+  console.log('ip2region ready:', Object.keys(databases).join('/'), warnings.length ? `warnings: ${warnings.join('; ')}` : '');
+}
+
+const ipGeoReady = refreshIpGeo().catch((err) => {
+  console.warn('ip2region unavailable, /ip-geo returns empty label:', err?.message || err);
+});
+
+/** 把 xdb 的 region 文本精简为「省 · 市」（国内）或「国家」（国外），0/空字段视为未知 */
+function formatIpGeoLabel(region) {
+  if (typeof region !== 'string' || !region) return '';
+  const parts = region.split('|').map((s) => s.trim()).filter((s) => s && s !== '0');
+  if (!parts.length) return '';
+  let countryCode = '';
+  if (/^[A-Z]{2}$/.test(parts[parts.length - 1])) countryCode = parts.pop();
+  const country = parts[0] || '';
+  const isChina = country === '中国' || countryCode === 'CN';
+  if (!isChina) return country;
+  const labels = [];
+  for (const part of parts.slice(1, 3)) {
+    if (part && !labels.includes(part)) labels.push(part);
+  }
+  return labels.join(' · ') || country;
+}
+
+function lookupIpGeoLabel(rawIp) {
+  if (!ipGeoQuery || typeof rawIp !== 'string') return '';
+  const ip = rawIp.trim();
+  if (!ip || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) return '';
+  try {
+    return formatIpGeoLabel(ipGeoQuery.lookup(ip)?.extensions?.region || '');
+  } catch {
+    return '';
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
+    if (req.method === 'GET' && url.pathname === '/ip-geo') {
+      // 首次启动下载期间最多等 5 秒；超时先返回空 label，前端稍后重试
+      await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 5000))]);
+      send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/health') {
       send(res, 200, { ok: true, running, queued: queue.length, ffmpeg: true });
       return;
