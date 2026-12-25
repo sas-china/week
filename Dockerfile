@@ -5,6 +5,10 @@ RUN npm config set registry https://registry.npmmirror.com && npm ci --no-audit 
 COPY . .
 RUN npm run build
 
+# IP 归属地纯 JS 读取器（只取 dist，不打包 46 MB 的 xdb 数据）：
+# xdb 由容器内 node 服务在启动时下载到 /tmp/ip2region，既保持最新又不增大镜像
+RUN npm install --no-audit --no-fund --prefix /app/ipgeo ip2region@4.0.1
+
 FROM nginx:alpine
 # worker 以 root 运行，才能对挂载进来的数据目录执行 WebDAV PUT 写入
 RUN sed -i -E 's/^user\s+nginx;/user root;/' /etc/nginx/nginx.conf
@@ -15,9 +19,14 @@ RUN sed -i 's|^}|    video/quicktime                                  quicktime;
 RUN mkdir -p /data
 # 媒体转码服务：手机拍的 HEVC 视频 / ALAC 音频 / HEIC 照片浏览器普遍放不了，
 # 容器内自带 ffmpeg + libheif + node：视频统一压成 H.264/AAC 的 MP4，音频转 M4A，照片转 JPEG（不改动宿主机）
-RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && apk add --no-cache ffmpeg nodejs libheif-tools libheif-jpeg libheif-libde265
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && apk add --no-cache curl ffmpeg nodejs libheif-tools libheif-jpeg libheif-libde265
 COPY scripts/media-api.mjs /usr/local/bin/media-api.mjs
 COPY scripts/docker-start.sh /usr/local/bin/docker-start.sh
+# 只拷读取器代码与许可（约 270 KB），xdb 数据启动时下载到 /tmp/ip2region
+COPY --from=build /app/ipgeo/node_modules/ip2region/dist /usr/local/node_modules/ip2region/dist
+COPY --from=build /app/ipgeo/node_modules/ip2region/package.json /usr/local/node_modules/ip2region/package.json
+COPY --from=build /app/ipgeo/node_modules/ip2region/LICENSE /usr/local/node_modules/ip2region/LICENSE
+ENV IP2REGION_DATA_URL=https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data
 RUN chmod +x /usr/local/bin/docker-start.sh
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
