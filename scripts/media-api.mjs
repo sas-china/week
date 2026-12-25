@@ -8,6 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 const DATA_ROOT = path.resolve(process.env.YRJ_DATA_ROOT || '/data');
+const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/usr/local/share/ip2region');
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -569,9 +570,56 @@ function sweepJobs() {
   }
 }
 
+// ---- IP 归属地离线查询（ip2region 双栈 xdb，Apache-2.0）----
+let ipGeoQuery = null;
+try {
+  const { IP2Region } = await import('ip2region/node');
+  ipGeoQuery = await IP2Region.open({
+    databases: {
+      4: { format: 'xdb', path: path.join(IPGEO_DIR, 'ip2region_v4.xdb') },
+      6: { format: 'xdb', path: path.join(IPGEO_DIR, 'ip2region_v6.xdb') },
+    },
+  });
+  console.log('ip2region offline geo loaded:', IPGEO_DIR);
+} catch (err) {
+  console.warn('ip2region unavailable, /ip-geo returns empty label:', err?.message || err);
+}
+
+/** 把 xdb 的 region 文本精简为「省 · 市」（国内）或「国家」（国外），0/空字段视为未知 */
+function formatIpGeoLabel(region) {
+  if (typeof region !== 'string' || !region) return '';
+  const parts = region.split('|').map((s) => s.trim()).filter((s) => s && s !== '0');
+  if (!parts.length) return '';
+  let countryCode = '';
+  if (/^[A-Z]{2}$/.test(parts[parts.length - 1])) countryCode = parts.pop();
+  const country = parts[0] || '';
+  const isChina = country === '中国' || countryCode === 'CN';
+  if (!isChina) return country;
+  const labels = [];
+  for (const part of parts.slice(1, 3)) {
+    if (part && !labels.includes(part)) labels.push(part);
+  }
+  return labels.join(' · ') || country;
+}
+
+function lookupIpGeoLabel(rawIp) {
+  if (!ipGeoQuery || typeof rawIp !== 'string') return '';
+  const ip = rawIp.trim();
+  if (!ip || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) return '';
+  try {
+    return formatIpGeoLabel(ipGeoQuery.lookup(ip)?.extensions?.region || '');
+  } catch {
+    return '';
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
+    if (req.method === 'GET' && url.pathname === '/ip-geo') {
+      send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/health') {
       send(res, 200, { ok: true, running, queued: queue.length, ffmpeg: true });
       return;

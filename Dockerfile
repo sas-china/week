@@ -5,6 +5,16 @@ RUN npm config set registry https://registry.npmmirror.com && npm ci --no-audit 
 COPY . .
 RUN npm run build
 
+# IP 归属地离线库与纯 JS 读取器：仅用于容器内 node 服务，不进前端 bundle
+ARG IP2REGION_DATA_URL=https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data
+RUN apk add --no-cache curl \
+ && npm install --no-audit --no-fund --prefix /app/ipgeo ip2region@4.0.1 \
+ && mkdir -p /app/ipgeo-data \
+ && curl -fsSL -o /app/ipgeo-data/ip2region_v4.xdb "${IP2REGION_DATA_URL}/ip2region_v4.xdb" \
+ && curl -fsSL -o /app/ipgeo-data/ip2region_v6.xdb "${IP2REGION_DATA_URL}/ip2region_v6.xdb" \
+ && test "$(wc -c < /app/ipgeo-data/ip2region_v4.xdb)" -eq 11124956 \
+ && test "$(wc -c < /app/ipgeo-data/ip2region_v6.xdb)" -eq 37283723
+
 FROM nginx:alpine
 # worker 以 root 运行，才能对挂载进来的数据目录执行 WebDAV PUT 写入
 RUN sed -i -E 's/^user\s+nginx;/user root;/' /etc/nginx/nginx.conf
@@ -18,6 +28,9 @@ RUN mkdir -p /data
 RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && apk add --no-cache ffmpeg nodejs libheif-tools libheif-jpeg libheif-libde265
 COPY scripts/media-api.mjs /usr/local/bin/media-api.mjs
 COPY scripts/docker-start.sh /usr/local/bin/docker-start.sh
+# 离线地址库（Apache-2.0）与读取器放进 node 的模块搜索路径，供 /usr/local/bin/media-api.mjs 引用
+COPY --from=build /app/ipgeo-data /usr/local/share/ip2region
+COPY --from=build /app/ipgeo/node_modules/ip2region /usr/local/node_modules/ip2region
 RUN chmod +x /usr/local/bin/docker-start.sh
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html
