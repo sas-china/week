@@ -5,8 +5,8 @@ RUN npm config set registry https://registry.npmmirror.com && npm ci --no-audit 
 COPY . .
 RUN npm run build
 
-# IP 归属地纯 JS 读取器（只取 dist，不打包 46 MB 的 xdb 数据）：
-# xdb 由容器内 node 服务在启动时下载到 /tmp/ip2region，既保持最新又不增大镜像
+# IP 归属地纯 JS 读取器与内置双栈 xdb（约 48 MB，压缩进层后约 12 MB）：
+# 镜像内置一份数据保证离线/弱网可立即查询，容器启动后后台尝试更新到 /tmp/ip2region
 RUN npm install --no-audit --no-fund --prefix /app/ipgeo ip2region@4.0.1
 
 FROM nginx:alpine
@@ -22,10 +22,11 @@ RUN mkdir -p /data
 RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && apk add --no-cache curl ffmpeg nodejs libheif-tools libheif-jpeg libheif-libde265
 COPY scripts/media-api.mjs /usr/local/bin/media-api.mjs
 COPY scripts/docker-start.sh /usr/local/bin/docker-start.sh
-# 只拷读取器代码与许可（约 270 KB），xdb 数据启动时下载到 /tmp/ip2region
+# 只拷读取器代码、许可与内置数据，运行时更新写入 /tmp/ip2region
 COPY --from=build /app/ipgeo/node_modules/ip2region/dist /usr/local/node_modules/ip2region/dist
 COPY --from=build /app/ipgeo/node_modules/ip2region/package.json /usr/local/node_modules/ip2region/package.json
 COPY --from=build /app/ipgeo/node_modules/ip2region/LICENSE /usr/local/node_modules/ip2region/LICENSE
+COPY --from=build /app/ipgeo/node_modules/ip2region/data /usr/local/node_modules/ip2region/data
 ENV IP2REGION_DATA_URL=https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data
 RUN chmod +x /usr/local/bin/docker-start.sh
 COPY nginx.conf /etc/nginx/conf.d/default.conf

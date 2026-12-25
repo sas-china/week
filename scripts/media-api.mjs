@@ -10,6 +10,7 @@ import path from 'node:path';
 
 const DATA_ROOT = path.resolve(process.env.YRJ_DATA_ROOT || '/data');
 const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/tmp/ip2region');
+const IPGEO_SEED_DIR = process.env.YRJ_IP2REGION_SEED_DIR || '/usr/local/node_modules/ip2region/data';
 const IP2REGION_DATA_URL = (process.env.IP2REGION_DATA_URL || 'https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data').replace(/\/$/, '');
 const IPGEO_FILES = [
   { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
@@ -619,7 +620,7 @@ async function ensureIpGeoFile(file) {
     await rm(`${target}.headers`, { force: true });
     if (status === 304) {
       await rm(tmp, { force: true });
-      return;
+      return false;
     }
     if (status < 200 || status >= 300) throw new Error(`HTTP ${status}`);
     const st = await stat(tmp);
@@ -630,7 +631,7 @@ async function ensureIpGeoFile(file) {
     if (meta.etag) headers['If-None-Match'] = meta.etag;
     if (meta.lastModified) headers['If-Modified-Since'] = meta.lastModified;
     const res = await fetch(url, { headers, signal: AbortSignal.timeout(IPGEO_DOWNLOAD_TIMEOUT_MS) });
-    if (res.status === 304) return;
+    if (res.status === 304) return false;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length < file.minSize) throw new Error(`文件异常过小（${buf.length} 字节）`);
@@ -642,18 +643,25 @@ async function ensureIpGeoFile(file) {
   const etag = (headerText.match(/^etag:\s*(.+)$/im) || [])[1]?.trim() || '';
   const lastModified = (headerText.match(/^last-modified:\s*(.+)$/im) || [])[1]?.trim() || '';
   await writeFile(metaPath, JSON.stringify({ etag, lastModified, size: (await stat(target)).size, time: Date.now() }));
+  return true;
 }
 
-async function refreshIpGeo() {
-  await mkdir(IPGEO_DIR, { recursive: true });
-  const warnings = [];
+async function seedIpGeoFiles() {
   for (const file of IPGEO_FILES) {
+    const target = path.join(IPGEO_DIR, file.name);
     try {
-      await ensureIpGeoFile(file);
-    } catch (err) {
-      warnings.push(`${file.name}: ${err?.message || err}`);
+      await stat(target);
+    } catch {
+      try {
+        await copyFile(path.join(IPGEO_SEED_DIR, file.name), target);
+      } catch {
+        // 镜像内没有内置数据时仍尝试联网下载
+      }
     }
   }
+}
+
+async function openIpGeoDatabases() {
   const databases = {};
   for (const [family, file] of [[4, IPGEO_FILES[0]], [6, IPGEO_FILES[1]]]) {
     const target = path.join(IPGEO_DIR, file.name);
@@ -662,13 +670,36 @@ async function refreshIpGeo() {
       databases[family] = { format: 'xdb', path: target };
     } catch {}
   }
-  if (!Object.keys(databases).length) throw new Error(`缺少 xdb 文件（${warnings.join('; ')}）`);
+  const families = Object.keys(databases);
+  if (!families.length) return '';
   const { IP2Region } = await import('ip2region/node');
   const next = await IP2Region.open({ databases });
   const prev = ipGeoQuery;
   ipGeoQuery = next;
   if (prev) { try { prev.close(); } catch {} }
-  console.log('ip2region ready:', Object.keys(databases).join('/'), warnings.length ? `warnings: ${warnings.join('; ')}` : '');
+  return families.join('/');
+}
+
+async function refreshIpGeo() {
+  await mkdir(IPGEO_DIR, { recursive: true });
+  await seedIpGeoFiles();
+  const initial = await openIpGeoDatabases();
+  if (initial) console.log('ip2region ready:', initial);
+  const warnings = [];
+  let updated = false;
+  for (const file of IPGEO_FILES) {
+    try {
+      if (await ensureIpGeoFile(file)) updated = true;
+    } catch (err) {
+      warnings.push(`${file.name}: ${err?.message || err}`);
+    }
+  }
+  if (updated) {
+    const loaded = await openIpGeoDatabases();
+    if (loaded) console.log('ip2region updated:', loaded);
+  }
+  if (!ipGeoQuery) throw new Error(`缺少 xdb 文件（${warnings.join('; ')}）`);
+  if (warnings.length) console.warn('ip2region update warnings:', warnings.join('; '));
 }
 
 const ipGeoReady = refreshIpGeo().catch((err) => {
