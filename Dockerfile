@@ -6,7 +6,7 @@ COPY . .
 RUN npm run build
 
 # IP 归属地纯 JS 读取器 + gzip 压缩的双栈 xdb 种子（48 MB → 约 12 MB）：
-# 地址库目录独立挂载到宿主机（默认 /ipgeo），由用户手动更新；
+# 地址库目录默认 /ipgeo（可选挂载到宿主机），由用户手动更新；
 # 种子仅在首次启动时补齐缺失文件，并附一份中文更新说明
 RUN npm install --no-audit --no-fund --prefix /app/ipgeo ip2region@4.0.1 \
  && mkdir -p /app/ipgeo/seed \

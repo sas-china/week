@@ -1,6 +1,6 @@
 # IP 地址库手动更新说明
 
-本目录由 Week 容器使用，容器内默认挂载为 `/ipgeo`（宿主机目录由 `-v <宿主机目录>:/ipgeo` 指定），
+本目录在 Week 容器内为 `/ipgeo`（可选挂载到宿主机，例如 `-v <宿主机目录>:/ipgeo`），
 存放 ip2region 双栈离线地址库（Apache-2.0），用于查询操作日志里的登录 IP 归属地，
 不会把 IP 发送给第三方服务。
 
@@ -17,19 +17,21 @@
    - 或在宿主机执行（需安装 curl）：
 
      ```sh
-     curl -fL -o ip2region_v4.xdb https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb
-     curl -fL -o ip2region_v6.xdb https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb
+     curl -fL -o ip2region_v4.xdb.new https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v4.xdb && mv -f ip2region_v4.xdb.new ip2region_v4.xdb
+     curl -fL -o ip2region_v6.xdb.new https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data/ip2region_v6.xdb && mv -f ip2region_v6.xdb.new ip2region_v6.xdb
      ```
 
 2. 把文件放到本目录并**覆盖原文件**，务必保持文件名不变（不要改后缀、不要解压成别的名字）。
+   建议像上面这样先下载到 `.new` 临时文件再 `mv -f` 原子替换，避免容器读到写了一半的文件。
 
 3. 容器每分钟检查一次本目录，发现文件变化会自动重新加载，通常 1 分钟内生效；
    也可以执行 `docker restart week` 立即生效。
 
 ## 注意事项
 
-- 程序**不再自动联网更新**地址库。镜像内置的压缩种子只在首次启动时补齐缺失文件，
-  不会覆盖你手动放入的文件；更新完全由你决定。
+- 程序**不再自动联网更新**地址库。镜像内置的压缩种子只在容器启动时补齐缺失文件，
+  运行期间不会再写入本目录，也不会覆盖你手动放入的文件；更新完全由你决定。
+  如需恢复内置种子，删除对应 xdb 后重启容器即可。
 - 两个文件都需要能被容器读取，宿主机权限建议 `644`。
 - 只更新其中一个也可以，另一个继续沿用现有文件；某个文件缺失时对应 IP 族的归属地为空。
 - 更新后可用 `docker logs week` 查看 `ip2region ready: 4/6` 确认加载成功
