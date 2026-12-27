@@ -15,7 +15,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "fonts:licenses": "node scripts/add-font-licenses.mjs",
+    "fonts:licenses:check": "node scripts/add-font-licenses.mjs --check"
   },
   "dependencies": {
     "@jsquash/jpeg": "^1.6.0",
