@@ -54,8 +54,8 @@ docker build -t week:latest .
 ## 启动容器
 
 ```bash
-# 1. 准备数据目录（只需一次）
-mkdir -p /hdd/share/week
+# 1. 准备数据目录（以及可选的 IP 地址库目录，只需一次）
+mkdir -p /hdd/share/week /hdd/share/week-ipgeo
 
 # 2. 启动容器
 docker run -d \
@@ -63,6 +63,7 @@ docker run -d \
   --restart unless-stopped \
   -p 99:80 \
   -v /hdd/share/week:/data \
+  -v /hdd/share/week-ipgeo:/ipgeo \
   week:latest
 ```
 
@@ -70,6 +71,7 @@ docker run -d \
 
 - `-p 99:80`：宿主机 `99` 端口映射容器 `80` 端口，可自行更换（如 `-p 8080:80`）。
 - `-v /hdd/share/week:/data`：宿主机数据目录挂载到容器内数据目录，**这是数据持久化的关键**，请指向独立的持久目录。
+- `-v /hdd/share/week-ipgeo:/ipgeo`：**可选，建议挂载**。IP 归属地地址库目录，与家谱数据分开存放，方便查看、备份与手动更新（不再自动联网下载）。首次启动容器会自动放入两个 xdb 与一份中文 `README.md` 更新说明；不挂载也能正常运行（首次启动解压内置种子到容器可写层 `/ipgeo`），但手动更新后的 xdb 在重建/删除容器后会丢失，仅重启容器不丢失。
 - `--restart unless-stopped`：开机/重启后自动拉起。
 
 > 容器内 nginx 以 root 运行（Dockerfile 中已处理），以便对挂载目录执行 WebDAV 写入。使用 NAS 挂载目录时，请确保该目录对容器可写。
@@ -176,7 +178,7 @@ docker run -d \
 网页版默认通过明文 HTTP 提供服务，且 `/data/` 目录开放了 WebDAV 写入。若部署在可被公网访问的服务器上，建议：
 
 - 前置反向代理（如 Nginx / Lucky）启用 HTTPS；
-- 操作日志中的登录 IP 归属地由容器内置读取器配合 ip2region 双栈离线库（Apache-2.0）查询，不会把 IP 发送给第三方服务；镜像内置 gzip 压缩的地址库种子，容器启动时解压到 `/tmp/ip2region`，因此离线/弱网也能立即查询，随后默认每 3 小时用 ETag / Last-Modified 检查官方源更新（仅数据有变化才下载，可用 `IP2REGION_DATA_URL` 换源、`YRJ_IP2REGION_REFRESH_MS` 改检查间隔）；下载失败时沿用现有文件，不影响其他功能；若需更高精度可挂载自备 xdb 到该目录；
+- 操作日志中的登录 IP 归属地由容器内置读取器配合 ip2region 双栈离线库（Apache-2.0）查询，不会把 IP 发送给第三方服务；地址库位于 `/ipgeo`（可选独立挂载到宿主机，见「启动容器」），**不再自动联网更新**，由用户手动替换 `ip2region_v4.xdb` / `ip2region_v6.xdb`，替换后约 1 分钟自动热重载（也可 `docker restart week` 立即生效）；目录内附中文 `README.md` 更新说明，镜像内置 gzip 种子只在首次启动时补齐缺失文件，不会覆盖手动放入的 xdb；离线/弱网同样可立即查询；
 - **加密服务器上的文字数据**（推荐）：给家谱设置只读密码后，该密码同时作为解密口令，档案文字会以 AES-256-GCM（PBKDF2-SHA256 派生，60000 轮）密封后再上传。这样即使有人直接读到 `/data/` 目录，拿到的也只是解不开的字节：
   - 加密范围：`project.yrp`、`history/v-*.yrp` 历史版本、`logs.json` 操作日志——三者都含成员姓名，只加密其中一个会留下明文泄露口；
   - 入口：网页版「设置 → 密码设置 → 只读密码」。设置、修改、取消都在此处；修改或取消需要输入原口令，并重写当前档案与操作日志，操作期间不要关闭页面；
