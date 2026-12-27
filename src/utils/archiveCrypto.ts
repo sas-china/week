@@ -31,6 +31,9 @@ const WRAP_IV_SIZE = 12;
 
 /** 新写入档案的 PBKDF2 轮数：局域网 HTTP 下没有 crypto.subtle，走纯 JS 派生，轮数太高解锁会明显卡顿 */
 const DEFAULT_ITERATIONS = 60000;
+/** 信封头部允许的最大 PBKDF2 轮数：损坏或被篡改的文件若带超大 iterations，纯 JS 派生会卡死主线程 */
+const MAX_ITERATIONS = 500_000;
+const GCM_TAG_SIZE = 16;
 
 /** 与 .yrj 一致：口令缺失或不对时抛出的错误标识，界面据此弹出输入框 */
 export const ARCHIVE_DECRYPT_ERROR = 'PASSWORD_REQUIRED_OR_INCORRECT';
@@ -53,6 +56,48 @@ export function isSealed(data: Uint8Array): boolean {
 export function isDualKeySealed(data: Uint8Array): boolean {
   if (!isSealed(data)) return false;
   return new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(8, true) === VERSION_DUAL_KEY;
+}
+
+/** 解析并校验信封头：轮数越界/版本未知/长度不足一律按 ARCHIVE_DECRYPT_ERROR 处理，避免异常类型外泄或主线程卡死 */
+function readSealedHeader(
+  bytes: Uint8Array<ArrayBuffer>,
+  dv: DataView
+): { version: number; iterations: number; salt: Uint8Array<ArrayBuffer>; iv: Uint8Array<ArrayBuffer> } {
+  if (bytes.length < HEADER_SIZE + GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  const version = dv.getUint32(8, true);
+  if (version !== 1 && version !== VERSION_DUAL_KEY) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  const iterations = dv.getUint32(12, true) || DEFAULT_ITERATIONS;
+  if (iterations > MAX_ITERATIONS) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  return {
+    version,
+    iterations,
+    salt: bytes.slice(16, 48),
+    iv: bytes.slice(48, HEADER_SIZE),
+  };
+}
+
+/** 解析 v2 的两份密钥包裹并校验所有长度边界，避免损坏文件触发 RangeError 或超大 slice */
+function readKeyWraps(
+  bytes: Uint8Array<ArrayBuffer>,
+  dv: DataView
+): { blobA: Uint8Array<ArrayBuffer>; blobB: Uint8Array<ArrayBuffer>; cipher: Uint8Array<ArrayBuffer> } {
+  // 至少要有 blobA 长度(4) + blobB 长度(4) + 密文 GCM 标签(16)
+  if (bytes.length < HEADER_SIZE + 8 + GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  let off = HEADER_SIZE;
+  const blobALen = dv.getUint32(off, true);
+  off += 4;
+  if (blobALen > bytes.length - off - 4 - GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  const blobA = bytes.slice(off, off + blobALen);
+  off += blobALen;
+  const blobBLen = dv.getUint32(off, true);
+  off += 4;
+  if (blobBLen > bytes.length - off - GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  const blobB = blobBLen ? bytes.slice(off, off + blobBLen) : new Uint8Array(0);
+  off += blobBLen;
+  // 非空包裹至少是 iv(12) + GCM 标签(16)
+  if (blobA.length && blobA.length < WRAP_IV_SIZE + GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  if (blobB.length && blobB.length < WRAP_IV_SIZE + GCM_TAG_SIZE) throw new Error(ARCHIVE_DECRYPT_ERROR);
+  return { blobA, blobB, cipher: bytes.slice(off) };
 }
 
 const SALT_PREFIX = 'week_archive_salt_';
@@ -195,10 +240,7 @@ export async function openSealedBytesWithMeta(
 ): Promise<SealedOpenResult> {
   if (!isSealed(bytes)) return { bytes, viaRecovery: false };
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const version = dv.getUint32(8, true);
-  const iterations = dv.getUint32(12, true) || DEFAULT_ITERATIONS;
-  const salt = bytes.slice(16, 48);
-  const iv = bytes.slice(48, HEADER_SIZE);
+  const { version, iterations, salt, iv } = readSealedHeader(bytes, dv);
 
   if (version !== VERSION_DUAL_KEY) {
     // 旧格式（v1）：只有一把口令派生的密钥，没有恢复代码通道
@@ -211,16 +253,7 @@ export async function openSealedBytesWithMeta(
     }
   }
 
-  let off = HEADER_SIZE;
-  const blobALen = dv.getUint32(off, true);
-  off += 4;
-  const blobA = bytes.slice(off, off + blobALen);
-  off += blobALen;
-  const blobBLen = dv.getUint32(off, true);
-  off += 4;
-  const blobB = blobBLen ? bytes.slice(off, off + blobBLen) : new Uint8Array(0);
-  off += blobBLen;
-  const cipher = bytes.slice(off);
+  const { blobA, blobB, cipher } = readKeyWraps(bytes, dv);
 
   if (password && blobA.length) {
     try {
@@ -275,24 +308,15 @@ export async function resealSealedBytes(
   replaceRecovery = false,
   keepPasswordWrap = false
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (!isSealed(sealed)) throw new Error(ARCHIVE_DECRYPT_ERROR);
   const dv = new DataView(sealed.buffer, sealed.byteOffset, sealed.byteLength);
-  const version = dv.getUint32(8, true);
+  const { version, iterations, salt } = readSealedHeader(sealed, dv);
   if (version !== VERSION_DUAL_KEY) {
     // 旧格式没有 DEK 可保留：直接全新密封（顺带升级到双钥匙格式）
     return sealBytes(targetName, plain, newPassword, recoveryCode);
   }
 
-  const iterations = dv.getUint32(12, true) || DEFAULT_ITERATIONS;
-  const salt = sealed.slice(16, 48);
-
-  let off = HEADER_SIZE;
-  const blobALen = dv.getUint32(off, true);
-  off += 4;
-  const blobA = sealed.slice(off, off + blobALen);
-  off += blobALen;
-  const blobBLen = dv.getUint32(off, true);
-  off += 4;
-  const blobB = blobBLen ? sealed.slice(off, off + blobBLen) : new Uint8Array(0);
+  const { blobA, blobB } = readKeyWraps(sealed, dv);
 
   const keys = expandRecoveryKeys(openKeys.filter((k) => !!k));
   let dek: Uint8Array<ArrayBuffer> | null = null;

@@ -22,9 +22,11 @@ const KIND_LABELS: Record<Exclude<IpKind, 'public'>, string> = {
 // 缓存 1 分钟：手动更新地址库后最多 1 分钟即可刷新；升 v3 让旧的 30 天缓存立即作废
 const CACHE_KEY = 'week_ip_geo_cache_v3';
 const CACHE_TTL_MS = 60 * 1000;
-const FAIL_TTL_MS = 2 * 60 * 1000;
+// 失败限流 10 秒：容器首次启动解压内置地址库（未挂载 /ipgeo 时每次重建都会发生）可能稍慢，
+// 限流太久会让刚打开页面时短暂查不到归属地，且刷新后仍不重试
+const FAIL_TTL_MS = 10 * 1000;
 const MAX_CACHE_ENTRIES = 500;
-const API_TIMEOUT_MS = 8000;
+const API_TIMEOUT_MS = 25 * 1000;
 
 interface GeoCacheEntry {
   label: string;
