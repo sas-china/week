@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
@@ -17,8 +17,8 @@ const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/ipgeo');
 const IPGEO_SEED_DIR = process.env.YRJ_IP2REGION_SEED_DIR || '/ipgeo-seed';
 const IPGEO_README_SRC = process.env.YRJ_IP2REGION_README || '/ipgeo-README.md';
 const IPGEO_FILES = [
-  { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
-  { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
+  { name: 'ip2region_v4.xdb', minSize: 1_000_000, family: 4 },
+  { name: 'ip2region_v6.xdb', minSize: 10_000_000, family: 6 },
 ];
 // 只检查本地目录里 xdb 是否变化，用于手动替换后热重载；不访问网络
 const IPGEO_CHECK_RAW = Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000);
@@ -592,14 +592,56 @@ let ipGeoQuery = null;
 let ipGeoFingerprint = '';
 let ipGeoLoaded = false;
 
+/** 轻量校验 xdb 文件头（只读前 24 字节），识别损坏或放错的库：
+ *  结构版本 2/3、vector 索引、期望地址族、32 位指针与索引区段必须落在文件大小内。 */
+async function hasValidXdbHeader(target, expectedFamily) {
+  let fh;
+  try {
+    fh = await open(target, 'r');
+    const buf = Buffer.alloc(24);
+    const { bytesRead } = await fh.read(buf, 0, 24, 0);
+    if (bytesRead < 24) return false;
+    const structure = buf.readUInt16LE(0);
+    const policy = buf.readUInt16LE(2);
+    if ((structure !== 2 && structure !== 3) || policy !== 1) return false;
+    const family = structure === 3 ? buf.readUInt16LE(16) : 4;
+    if (family !== expectedFamily) return false;
+    if (structure === 3 && buf.readUInt16LE(18) !== 4) return false;
+    const first = buf.readUInt32LE(8);
+    const last = buf.readUInt32LE(12);
+    const floor = 256 + 65536 * 8;
+    const stride = family === 4 ? 14 : 38;
+    const size = (await fh.stat()).size;
+    return first >= floor && last > first && last - first >= stride && last + stride <= size;
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+/** 列出目录内大小达标但文件头无效的 xdb（损坏或 v4/v6 放反） */
+async function invalidIpGeoFiles() {
+  const invalid = [];
+  for (const file of IPGEO_FILES) {
+    const target = path.join(IPGEO_DIR, file.name);
+    try {
+      const st = await stat(target);
+      if (st.size >= file.minSize && !(await hasValidXdbHeader(target, file.family))) invalid.push(file.name);
+    } catch {}
+  }
+  return invalid;
+}
+
 /** 把镜像内的 gzip 种子解压到挂载目录：流式解压，避免把 37 MB 的 v6 库整体读进内存。
- *  仅在缺失或文件过小时补一份，绝不覆盖用户手动放入的有效 xdb。 */
+ *  仅在缺失、过小或文件头无效时补一份，绝不覆盖用户手动放入的有效 xdb。 */
 async function seedIpGeoFiles() {
   for (const file of IPGEO_FILES) {
     const target = path.join(IPGEO_DIR, file.name);
     try {
       const existing = await stat(target);
-      if (existing.size >= file.minSize) continue;
+      if (existing.size >= file.minSize && await hasValidXdbHeader(target, file.family)) continue;
+      console.warn('ip2region seed: missing or invalid xdb, restoring:', file.name);
       await rm(target, { force: true });
     } catch {}
     const seed = path.join(IPGEO_SEED_DIR, `${file.name}.gz`);
@@ -607,7 +649,9 @@ async function seedIpGeoFiles() {
     try {
       await pipeline(createReadStream(seed), createGunzip(), createWriteStream(tmp));
       const st = await stat(tmp);
-      if (st.size < file.minSize) throw new Error(`种子解压后异常过小（${st.size} 字节）`);
+      if (st.size < file.minSize || !(await hasValidXdbHeader(tmp, file.family))) {
+        throw new Error(`种子解压后大小或文件头异常（${st.size} 字节）`);
+      }
       await rename(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
@@ -648,7 +692,7 @@ async function openIpGeoDatabases() {
     const target = path.join(IPGEO_DIR, file.name);
     try {
       const st = await stat(target);
-      if (st.size < file.minSize) continue;
+      if (st.size < file.minSize || !(await hasValidXdbHeader(target, file.family))) continue;
       databases[family] = { format: 'xdb', path: target };
     } catch {}
   }
@@ -675,6 +719,12 @@ async function refreshIpGeo(seed = false) {
     return;
   }
   if (fingerprint === ipGeoFingerprint && ipGeoQuery) return;
+  const invalid = await invalidIpGeoFiles();
+  if (invalid.length) {
+    // 运行期用户放入损坏/放错的库时保留旧查询器，不中断服务；启动阶段则跳过坏库加载其余有效库
+    console.warn('ip2region: invalid xdb header:', invalid.join(', '));
+    if (ipGeoQuery) return;
+  }
   const hadQuery = !!ipGeoQuery;
   try {
     const loaded = await openIpGeoDatabases();
@@ -787,9 +837,14 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
     if (req.method === 'GET' && url.pathname === '/ip-geo') {
-      // 首次启动解压内置种子/加载地址库期间最多等 5 秒；超时先返回空 label，前端稍后重试
+      // 首次启动解压内置种子/加载地址库（未挂载 /ipgeo 时每次重建都要解压）最多等 25 秒；
+      // 未就绪返回 503，前端短时后重试，避免把空结果当成「查不到」缓存
       if (!ipGeoLoaded) {
-        await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 5000))]);
+        await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 25_000))]);
+      }
+      if (!ipGeoQuery) {
+        send(res, 503, { label: '', ready: false });
+        return;
       }
       send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
       return;
