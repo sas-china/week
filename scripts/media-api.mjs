@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import { isIP } from 'node:net';
 import path from 'node:path';
@@ -17,12 +17,23 @@ const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/ipgeo');
 const IPGEO_SEED_DIR = process.env.YRJ_IP2REGION_SEED_DIR || '/ipgeo-seed';
 const IPGEO_README_SRC = process.env.YRJ_IP2REGION_README || '/ipgeo-README.md';
 const IPGEO_FILES = [
-  { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
-  { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
+  { name: 'ip2region_v4.xdb', minSize: 1_000_000, family: 4 },
+  { name: 'ip2region_v6.xdb', minSize: 10_000_000, family: 6 },
 ];
 // 只检查本地目录里 xdb 是否变化，用于手动替换后热重载；不访问网络
 const IPGEO_CHECK_RAW = Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000);
 const IPGEO_LOCAL_CHECK_MS = Number.isFinite(IPGEO_CHECK_RAW) ? Math.max(10_000, IPGEO_CHECK_RAW) : 60_000;
+// 可选在线补查：默认完全离线；仅由管理员显式配置 URL 模板时启用，项目不内置任何第三方服务地址或数据。
+// 模板必须含 {ip} 占位符，例如 https://example.com/geo?ip={ip}
+const ONLINE_URL_RAW = (process.env.YRJ_IP_GEO_ONLINE_URL || '').trim();
+const ONLINE_URL_TEMPLATE = /^https?:\/\//i.test(ONLINE_URL_RAW) && ONLINE_URL_RAW.includes('{ip}')
+  ? ONLINE_URL_RAW
+  : '';
+const ONLINE_PREFER = String(process.env.YRJ_IP_GEO_ONLINE_MODE || 'fallback').toLowerCase() === 'prefer';
+const ONLINE_TIMEOUT_MS = 3000;
+const ONLINE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ONLINE_CACHE_MAX = 500;
+const onlineGeoCache = new Map();
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -592,14 +603,56 @@ let ipGeoQuery = null;
 let ipGeoFingerprint = '';
 let ipGeoLoaded = false;
 
+/** 轻量校验 xdb 文件头（只读前 24 字节），识别损坏或放错的库：
+ *  结构版本 2/3、vector 索引、期望地址族、32 位指针与索引区段必须落在文件大小内。 */
+async function hasValidXdbHeader(target, expectedFamily) {
+  let fh;
+  try {
+    fh = await open(target, 'r');
+    const buf = Buffer.alloc(24);
+    const { bytesRead } = await fh.read(buf, 0, 24, 0);
+    if (bytesRead < 24) return false;
+    const structure = buf.readUInt16LE(0);
+    const policy = buf.readUInt16LE(2);
+    if ((structure !== 2 && structure !== 3) || policy !== 1) return false;
+    const family = structure === 3 ? buf.readUInt16LE(16) : 4;
+    if (family !== expectedFamily) return false;
+    if (structure === 3 && buf.readUInt16LE(18) !== 4) return false;
+    const first = buf.readUInt32LE(8);
+    const last = buf.readUInt32LE(12);
+    const floor = 256 + 65536 * 8;
+    const stride = family === 4 ? 14 : 38;
+    const size = (await fh.stat()).size;
+    return first >= floor && last > first && last - first >= stride && last + stride <= size;
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
+/** 列出目录内大小达标但文件头无效的 xdb（损坏或 v4/v6 放反） */
+async function invalidIpGeoFiles() {
+  const invalid = [];
+  for (const file of IPGEO_FILES) {
+    const target = path.join(IPGEO_DIR, file.name);
+    try {
+      const st = await stat(target);
+      if (st.size >= file.minSize && !(await hasValidXdbHeader(target, file.family))) invalid.push(file.name);
+    } catch {}
+  }
+  return invalid;
+}
+
 /** 把镜像内的 gzip 种子解压到挂载目录：流式解压，避免把 37 MB 的 v6 库整体读进内存。
- *  仅在缺失或文件过小时补一份，绝不覆盖用户手动放入的有效 xdb。 */
+ *  仅在缺失、过小或文件头无效时补一份，绝不覆盖用户手动放入的有效 xdb。 */
 async function seedIpGeoFiles() {
   for (const file of IPGEO_FILES) {
     const target = path.join(IPGEO_DIR, file.name);
     try {
       const existing = await stat(target);
-      if (existing.size >= file.minSize) continue;
+      if (existing.size >= file.minSize && await hasValidXdbHeader(target, file.family)) continue;
+      console.warn('ip2region seed: missing or invalid xdb, restoring:', file.name);
       await rm(target, { force: true });
     } catch {}
     const seed = path.join(IPGEO_SEED_DIR, `${file.name}.gz`);
@@ -607,7 +660,9 @@ async function seedIpGeoFiles() {
     try {
       await pipeline(createReadStream(seed), createGunzip(), createWriteStream(tmp));
       const st = await stat(tmp);
-      if (st.size < file.minSize) throw new Error(`种子解压后异常过小（${st.size} 字节）`);
+      if (st.size < file.minSize || !(await hasValidXdbHeader(tmp, file.family))) {
+        throw new Error(`种子解压后大小或文件头异常（${st.size} 字节）`);
+      }
       await rename(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
@@ -648,7 +703,7 @@ async function openIpGeoDatabases() {
     const target = path.join(IPGEO_DIR, file.name);
     try {
       const st = await stat(target);
-      if (st.size < file.minSize) continue;
+      if (st.size < file.minSize || !(await hasValidXdbHeader(target, file.family))) continue;
       databases[family] = { format: 'xdb', path: target };
     } catch {}
   }
@@ -675,6 +730,12 @@ async function refreshIpGeo(seed = false) {
     return;
   }
   if (fingerprint === ipGeoFingerprint && ipGeoQuery) return;
+  const invalid = await invalidIpGeoFiles();
+  if (invalid.length) {
+    // 运行期用户放入损坏/放错的库时保留旧查询器，不中断服务；启动阶段则跳过坏库加载其余有效库
+    console.warn('ip2region: invalid xdb header:', invalid.join(', '));
+    if (ipGeoQuery) return;
+  }
   const hadQuery = !!ipGeoQuery;
   try {
     const loaded = await openIpGeoDatabases();
@@ -783,15 +844,117 @@ function lookupIpGeoLabel(rawIp) {
   }
 }
 
+// 仅把合法公网 IP 发给管理员配置的在线服务，避免泄露内网地址
+function isPublicIpGeo(ip) {
+  if (!ip) return false;
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    return true;
+  }
+  const s = ip.toLowerCase();
+  if (s === '::' || s === '::1') return false;
+  const h = Number.parseInt(s.split(':')[0] || '0', 16);
+  if ((h & 0xfe00) === 0xfc00) return false; // fc00::/7 ULA
+  if ((h & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((h & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (s.startsWith('2001:db8:')) return false; // documentation
+  return true;
+}
+
+function pickGeoText(obj, keys) {
+  for (const key of keys) {
+    const value = obj?.[key];
+    if (typeof value !== 'string') continue;
+    const text = value.trim();
+    if (text && text !== '0' && text !== 'null' && text !== '未知') return text;
+  }
+  return '';
+}
+
+function normalizeGeoRegion(text, suffix) {
+  if (!text) return '';
+  if (/(省|市|自治区|特别行政区|县|区|自治州|盟|地区)$/.test(text)) return text;
+  if (text === '香港' || text === '澳门') return `${text}特别行政区`;
+  if (text === '台湾') return '台湾省';
+  return `${text}${suffix}`;
+}
+
+function parseOnlineGeoLabel(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  const country = pickGeoText(data, ['country', 'country_name', 'countryName', 'countryCode', 'country_code']);
+  const countryCode = pickGeoText(data, ['country_code', 'countryCode', 'country_code_iso3']).toUpperCase();
+  const isChina = country === '中国' || country === 'China' || country === 'CN' || countryCode === 'CN';
+  if (!isChina) return country || countryCode;
+  const province = normalizeGeoRegion(
+    pickGeoText(data, ['province', 'region', 'regionName', 'stateProv', 'state']), '省',
+  );
+  const city = normalizeGeoRegion(pickGeoText(data, ['city', 'city_name', 'cityName']), '市');
+  const labels = [];
+  for (const part of [province, city]) {
+    if (!part || part === '中国') continue;
+    if (labels.some((existing) => existing.includes(part) || part.includes(existing))) continue;
+    labels.push(part);
+  }
+  return labels.join(' · ') || '中国';
+}
+
+async function lookupOnlineIpGeo(ip) {
+  if (!ONLINE_URL_TEMPLATE || !isPublicIpGeo(ip)) return '';
+  const now = Date.now();
+  const hit = onlineGeoCache.get(ip);
+  if (hit && hit.expires > now) return hit.label;
+  try {
+    const target = ONLINE_URL_TEMPLATE.replaceAll('{ip}', encodeURIComponent(ip));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ONLINE_TIMEOUT_MS);
+    let text;
+    try {
+      const r = await fetch(target, { signal: controller.signal, headers: { Accept: 'application/json' } });
+      if (!r.ok) return '';
+      text = await r.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    const label = parseOnlineGeoLabel(JSON.parse(text.slice(0, 8192)));
+    if (!label) return '';
+    if (onlineGeoCache.size >= ONLINE_CACHE_MAX) {
+      const oldest = onlineGeoCache.keys().next().value;
+      if (oldest !== undefined) onlineGeoCache.delete(oldest);
+    }
+    onlineGeoCache.set(ip, { label, expires: now + ONLINE_CACHE_TTL_MS });
+    return label;
+  } catch {
+    return '';
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
     if (req.method === 'GET' && url.pathname === '/ip-geo') {
-      // 首次启动解压内置种子/加载地址库期间最多等 5 秒；超时先返回空 label，前端稍后重试
+      // 首次启动解压内置种子/加载地址库（未挂载 /ipgeo 时每次重建都要解压）最多等 25 秒；
+      // 未就绪返回 503，前端短时后重试，避免把空结果当成「查不到」缓存
       if (!ipGeoLoaded) {
-        await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 5000))]);
+        await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 25_000))]);
       }
-      send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
+      const rawIp = url.searchParams.get('ip') || '';
+      let label = lookupIpGeoLabel(rawIp);
+      if (ONLINE_URL_TEMPLATE) {
+        const ip = normalizeIpGeoInput(rawIp);
+        if (ONLINE_PREFER) label = await lookupOnlineIpGeo(ip) || label;
+        else if (!label) label = await lookupOnlineIpGeo(ip);
+      }
+      if (!ipGeoQuery && !label) {
+        send(res, 503, { label: '', ready: false });
+        return;
+      }
+      send(res, 200, { label });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/health') {

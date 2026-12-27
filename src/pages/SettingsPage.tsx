@@ -100,6 +100,7 @@ export default function SettingsPage() {
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState('');
   const [ipGeoLabels, setIpGeoLabels] = useState<Record<string, string>>({});
+  const [ipGeoRetry, setIpGeoRetry] = useState(0);
 
   const refreshAuditLogs = async (silent = false) => {
     const s = useFamilyStore.getState();
@@ -172,10 +173,15 @@ export default function SettingsPage() {
       };
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()));
     })();
+    // 容器首次启动解压内置地址库时可能短暂查不到，10 秒限流过后自动补查（最多 2 轮）
+    const retryTimer = ipGeoRetry < 2
+      ? window.setTimeout(() => setIpGeoRetry((n) => n + 1), 12_000)
+      : 0;
     return () => {
       cancelled = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
     };
-  }, [auditLogs]);
+  }, [auditLogs, ipGeoRetry]);
 
   // 换家谱时自动署名跟着变；手动指定过就不再覆盖
   const operatorFamilyKey = project?.meta.familyName || '';

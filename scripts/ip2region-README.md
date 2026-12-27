@@ -2,7 +2,7 @@
 
 本目录在 Week 容器内为 `/ipgeo`（可选挂载到宿主机，例如 `-v <宿主机目录>:/ipgeo`），
 存放 ip2region 双栈离线地址库（Apache-2.0），用于查询操作日志里的登录 IP 归属地，
-不会把 IP 发送给第三方服务。
+默认完全离线，不会把 IP 发送给第三方服务。
 
 ## 目录里的文件
 
@@ -38,3 +38,20 @@
   （`4` 表示 IPv4 库已加载，`6` 表示 IPv6 库已加载）。
 - 归属地精度由 ip2region 上游数据决定；需要更高精度时可自行替换兼容的 xdb 文件。
 - 老版本自动更新留下的 `.part`、`.part.etag`、`.headers`、`*.meta.json` 等临时文件已不再使用，可删除。
+
+## 可选：接入在线查询（提高 IPv6 精度）
+
+ip2region 的 IPv6 数据按运营商地址段落库，部分移动 IPv6 段只能定位到省级或骨干注册地。
+若你希望更精细的地市归属，可自行配置一个在线查询服务；**默认关闭，镜像不内置任何第三方地址或数据**。
+
+在 `docker run` 中加环境变量（URL 模板必须包含 `{ip}` 占位符）：
+
+```sh
+-e YRJ_IP_GEO_ONLINE_URL='https://your-provider.example/geo?ip={ip}'
+-e YRJ_IP_GEO_ONLINE_MODE='fallback'
+```
+
+- `YRJ_IP_GEO_ONLINE_MODE=fallback`（默认）：本地库查不到时才请求在线服务；改为 `prefer` 则优先在线、失败回退本地。
+- 仅会把**合法公网 IP** 发送给该服务，内网/回环/保留地址不外发；单次请求超时 3 秒，失败自动回退本地结果，结果缓存 10 分钟以节省配额。
+- 返回的 JSON 需包含 `country`/`province`/`city`（或 `country_code`/`region`/`regionName`/`stateProv`/`city_name` 等常见字段），支持 `{ "code": 200, "data": { ... } }` 包装。
+- 启用前请自行确认所选数据源的服务条款、调用频率限制与隐私政策；本项目不对第三方接口的可用性与数据授权负责。
