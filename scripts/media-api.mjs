@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
@@ -714,18 +715,67 @@ function formatIpGeoLabel(region) {
   if (/^[A-Z]{2}$/.test(parts[parts.length - 1])) countryCode = parts.pop();
   const country = parts[0] || '';
   const isChina = country === '中国' || countryCode === 'CN';
-  if (!isChina) return country;
+  if (!isChina) return country || countryCode;
   const labels = [];
   for (const part of parts.slice(1, 3)) {
     if (part && !labels.includes(part)) labels.push(part);
   }
-  return labels.join(' · ') || country;
+  return labels.join(' · ') || country || (countryCode === 'CN' ? '中国' : countryCode);
+}
+
+function normalizeIpGeoInput(rawIp) {
+  if (typeof rawIp !== 'string') return '';
+  let s = rawIp.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']');
+    if (end > 0) s = s.slice(1, end);
+  } else {
+    const v4Port = s.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+    if (v4Port) s = v4Port[1];
+  }
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  s = s.toLowerCase();
+  if (!s || s.length > 45) return '';
+  let family = isIP(s);
+  if (!family) {
+    const portMatch = s.match(/^(.+):(\d{1,5})$/);
+    const port = portMatch ? Number(portMatch[2]) : 0;
+    if (portMatch && portMatch[1].includes(':') && port >= 1 && port <= 65535 && isIP(portMatch[1]) === 6) {
+      s = portMatch[1];
+      family = 6;
+    }
+  }
+  if (!family) return '';
+  if (family === 6) {
+    const dotted = s.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    const hex = dotted ? null : s.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (dotted) {
+      s = dotted[1];
+    } else if (hex) {
+      const hi = Number.parseInt(hex[1], 16);
+      const lo = Number.parseInt(hex[2], 16);
+      s = `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+    }
+    if (dotted || hex) {
+      family = isIP(s);
+      if (!family) return '';
+    }
+  }
+  return s;
 }
 
 function lookupIpGeoLabel(rawIp) {
-  if (!ipGeoQuery || typeof rawIp !== 'string') return '';
-  const ip = rawIp.trim();
-  if (!ip || ip.length > 45 || !/^[0-9a-fA-F:.]+$/.test(ip)) return '';
+  if (!ipGeoQuery) return '';
+  const ip = normalizeIpGeoInput(rawIp);
+  if (!ip) return '';
   try {
     return formatIpGeoLabel(ipGeoQuery.lookup(ip)?.extensions?.region || '');
   } catch {

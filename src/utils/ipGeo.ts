@@ -147,6 +147,13 @@ function classifyIPv6(g: number[]): ParsedIp {
 export function parseIp(raw: string): ParsedIp | null {
   let s = raw.trim();
   if (!s || s === '未知') return null;
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return null;
   if (s.startsWith('[')) {
     const end = s.indexOf(']');
     if (end > 0) s = s.slice(1, end);
@@ -162,8 +169,15 @@ export function parseIp(raw: string): ParsedIp | null {
   const v4 = parseIPv4(s);
   if (v4) return classifyIPv4(v4);
   if (!s.includes(':')) return null;
-  const groups = parseIPv6Groups(s);
-  if (!groups) return null;
+  let groups = parseIPv6Groups(s);
+  if (!groups) {
+    // 部分反向代理会把 IPv6 写成未加方括号的「地址:端口」，整体解析失败时再尝试去掉末尾端口
+    const withPort = s.match(/^(.+):(\d{1,5})$/);
+    const port = withPort ? Number(withPort[2]) : 0;
+    if (!withPort || !withPort[1].includes(':') || port < 1 || port > 65535) return null;
+    groups = parseIPv6Groups(withPort[1]);
+    if (!groups) return null;
+  }
   if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
     const mapped = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
     return classifyIPv4(mapped);
