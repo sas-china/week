@@ -23,6 +23,17 @@ const IPGEO_FILES = [
 // 只检查本地目录里 xdb 是否变化，用于手动替换后热重载；不访问网络
 const IPGEO_CHECK_RAW = Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000);
 const IPGEO_LOCAL_CHECK_MS = Number.isFinite(IPGEO_CHECK_RAW) ? Math.max(10_000, IPGEO_CHECK_RAW) : 60_000;
+// 可选在线补查：默认完全离线；仅由管理员显式配置 URL 模板时启用，项目不内置任何第三方服务地址或数据。
+// 模板必须含 {ip} 占位符，例如 https://example.com/geo?ip={ip}
+const ONLINE_URL_RAW = (process.env.YRJ_IP_GEO_ONLINE_URL || '').trim();
+const ONLINE_URL_TEMPLATE = /^https?:\/\//i.test(ONLINE_URL_RAW) && ONLINE_URL_RAW.includes('{ip}')
+  ? ONLINE_URL_RAW
+  : '';
+const ONLINE_PREFER = String(process.env.YRJ_IP_GEO_ONLINE_MODE || 'fallback').toLowerCase() === 'prefer';
+const ONLINE_TIMEOUT_MS = 3000;
+const ONLINE_CACHE_TTL_MS = 10 * 60 * 1000;
+const ONLINE_CACHE_MAX = 500;
+const onlineGeoCache = new Map();
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -833,6 +844,96 @@ function lookupIpGeoLabel(rawIp) {
   }
 }
 
+// 仅把合法公网 IP 发给管理员配置的在线服务，避免泄露内网地址
+function isPublicIpGeo(ip) {
+  if (!ip) return false;
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    return true;
+  }
+  const s = ip.toLowerCase();
+  if (s === '::' || s === '::1') return false;
+  const h = Number.parseInt(s.split(':')[0] || '0', 16);
+  if ((h & 0xfe00) === 0xfc00) return false; // fc00::/7 ULA
+  if ((h & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((h & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (s.startsWith('2001:db8:')) return false; // documentation
+  return true;
+}
+
+function pickGeoText(obj, keys) {
+  for (const key of keys) {
+    const value = obj?.[key];
+    if (typeof value !== 'string') continue;
+    const text = value.trim();
+    if (text && text !== '0' && text !== 'null' && text !== '未知') return text;
+  }
+  return '';
+}
+
+function normalizeGeoRegion(text, suffix) {
+  if (!text) return '';
+  if (/(省|市|自治区|特别行政区|县|区|自治州|盟|地区)$/.test(text)) return text;
+  if (text === '香港' || text === '澳门') return `${text}特别行政区`;
+  if (text === '台湾') return '台湾省';
+  return `${text}${suffix}`;
+}
+
+function parseOnlineGeoLabel(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  const country = pickGeoText(data, ['country', 'country_name', 'countryName', 'countryCode', 'country_code']);
+  const countryCode = pickGeoText(data, ['country_code', 'countryCode', 'country_code_iso3']).toUpperCase();
+  const isChina = country === '中国' || country === 'China' || country === 'CN' || countryCode === 'CN';
+  if (!isChina) return country || countryCode;
+  const province = normalizeGeoRegion(
+    pickGeoText(data, ['province', 'region', 'regionName', 'stateProv', 'state']), '省',
+  );
+  const city = normalizeGeoRegion(pickGeoText(data, ['city', 'city_name', 'cityName']), '市');
+  const labels = [];
+  for (const part of [province, city]) {
+    if (!part || part === '中国') continue;
+    if (labels.some((existing) => existing.includes(part) || part.includes(existing))) continue;
+    labels.push(part);
+  }
+  return labels.join(' · ') || '中国';
+}
+
+async function lookupOnlineIpGeo(ip) {
+  if (!ONLINE_URL_TEMPLATE || !isPublicIpGeo(ip)) return '';
+  const now = Date.now();
+  const hit = onlineGeoCache.get(ip);
+  if (hit && hit.expires > now) return hit.label;
+  try {
+    const target = ONLINE_URL_TEMPLATE.replaceAll('{ip}', encodeURIComponent(ip));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ONLINE_TIMEOUT_MS);
+    let text;
+    try {
+      const r = await fetch(target, { signal: controller.signal, headers: { Accept: 'application/json' } });
+      if (!r.ok) return '';
+      text = await r.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    const label = parseOnlineGeoLabel(JSON.parse(text.slice(0, 8192)));
+    if (!label) return '';
+    if (onlineGeoCache.size >= ONLINE_CACHE_MAX) {
+      const oldest = onlineGeoCache.keys().next().value;
+      if (oldest !== undefined) onlineGeoCache.delete(oldest);
+    }
+    onlineGeoCache.set(ip, { label, expires: now + ONLINE_CACHE_TTL_MS });
+    return label;
+  } catch {
+    return '';
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
@@ -842,11 +943,18 @@ const server = http.createServer(async (req, res) => {
       if (!ipGeoLoaded) {
         await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 25_000))]);
       }
-      if (!ipGeoQuery) {
+      const rawIp = url.searchParams.get('ip') || '';
+      let label = lookupIpGeoLabel(rawIp);
+      if (ONLINE_URL_TEMPLATE) {
+        const ip = normalizeIpGeoInput(rawIp);
+        if (ONLINE_PREFER) label = await lookupOnlineIpGeo(ip) || label;
+        else if (!label) label = await lookupOnlineIpGeo(ip);
+      }
+      if (!ipGeoQuery && !label) {
         send(res, 503, { label: '', ready: false });
         return;
       }
-      send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
+      send(res, 200, { label });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/health') {
