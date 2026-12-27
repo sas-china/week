@@ -45,8 +45,15 @@
 
 - **行政区划数据** — 来自 [xiangyuecn/AreaCity-JsSpider-StatsGov](https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov)，包含省/市/县/乡镇四级数据
 - **农历转换** — [lunar-javascript](https://github.com/6tail/lunar-javascript)
-- **字体** — [霞鹜文楷](https://github.com/lxgw/LxgwWenKai) · [阿里巴巴普惠体](https://fonts.alibabagroup.com/)
+- **字体** — [霞鹜文楷](https://github.com/lxgw/LxgwWenKai) · [阿里巴巴普惠体](https://fonts.alibabagroup.com/)（详见 [字体许可说明](./public/fonts/FONT-LICENSES.md)）
 - **图片压缩** — 导出图片（JPG/PNG）的编解码基于 Google [Squoosh](https://github.com/GoogleChromeLabs/squoosh) 项目的 WASM 编解码器（经 [jSquash](https://github.com/jamsinclair/jSquash) 封装），底层使用 [MozJPEG](https://github.com/mozilla/mozjpeg) 与 [Oxipng](https://github.com/oxipng/oxipng)
+
+### 字体许可
+
+随项目分发的字体遵循各自许可，详见 [public/fonts/FONT-LICENSES.md](./public/fonts/FONT-LICENSES.md)：
+
+- **霞鹜文楷（LXGW WenKai）** — [SIL OFL 1.1](./public/fonts/OFL.txt)
+- **阿里巴巴普惠体 3.0** — 阿里巴巴（中国）有限公司《阿里巴巴普惠体3.0版法律声明》免费普通许可（[声明原文](https://www.yuque.com/yiguang-wkqc2/puhuiti/nus9wiinq4aeiegy)），禁止未经书面许可的转换、拆分与转授权
 
 ## 开源许可
 
