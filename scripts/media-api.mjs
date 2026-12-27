@@ -1,8 +1,7 @@
 // Week — 容器内媒体转码服务（与 nginx 同容器，只监听 127.0.0.1，由 nginx 反代 /api/media/）
 // 浏览器普遍不能解码 H.265/HEVC 视频、ALAC/FLAC 音频、HEIC 照片，手机拍的基本都是这些；
 // 上传后统一在这里转成 MP4(H.264+AAC) / AAC / JPEG，保证任何浏览器都能直接播放。
-import { execFile, spawn } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
@@ -12,16 +11,16 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 
 const DATA_ROOT = path.resolve(process.env.YRJ_DATA_ROOT || '/data');
-const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/tmp/ip2region');
-const IPGEO_SEED_DIR = process.env.YRJ_IP2REGION_SEED_DIR || '/usr/local/share/ip2region-seeds';
-const IP2REGION_DATA_URL = (process.env.IP2REGION_DATA_URL || 'https://raw.githubusercontent.com/lionsoul2014/ip2region/master/data').replace(/\/$/, '');
+// 地址库目录默认独立挂载到宿主机，由用户手动更新；不自动联网下载
+const IPGEO_DIR = path.resolve(process.env.YRJ_IP2REGION_DIR || '/ipgeo');
+const IPGEO_SEED_DIR = process.env.YRJ_IP2REGION_SEED_DIR || '/ipgeo-seed';
+const IPGEO_README_SRC = process.env.YRJ_IP2REGION_README || '/ipgeo-README.md';
 const IPGEO_FILES = [
   { name: 'ip2region_v4.xdb', minSize: 1_000_000 },
   { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
 ];
-const IPGEO_DOWNLOAD_TIMEOUT_MS = 600_000;
-// 地址库多久检查一次更新：数据本身变动不频繁，默认 3 小时一次，避免弱网环境反复重试占带宽
-const IPGEO_REFRESH_INTERVAL_MS = Math.max(60_000, Number(process.env.YRJ_IP2REGION_REFRESH_MS || 3 * 60 * 60 * 1000));
+// 只检查本地目录里 xdb 是否变化，用于手动替换后热重载；不访问网络
+const IPGEO_LOCAL_CHECK_MS = Math.max(10_000, Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000));
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -584,125 +583,14 @@ function sweepJobs() {
 }
 
 // ---- IP 归属地离线查询（ip2region 双栈 xdb，Apache-2.0）----
-// 镜像内置的是 gzip 压缩种子（约 12 MB），启动时解压到 IPGEO_DIR（默认 /tmp/ip2region），
-// 离线/弱网也能立即查询；之后默认每 3 小时用 ETag / Last-Modified 检查官方源更新，
-// 下载失败时沿用种子解压出的文件，不影响主服务。
+// 地址库目录独立挂载到宿主机（默认 /ipgeo），由用户手动更新，程序不联网下载。
+// 镜像内置 gzip 种子（约 12 MB）：仅在该目录缺少文件时解压补一份作为首次兜底，
+// 之后不会覆盖用户放置的 xdb；每分钟检查本地文件变化，替换后自动热重载。
 let ipGeoQuery = null;
+let ipGeoFingerprint = '';
 
-const execFileAsync = promisify(execFile);
-
-async function curlIpGeo(url, tmp, headersPath, resume, conditionalHeaders) {
-  const args = [
-    '-fsSL', '--connect-timeout', '20', '--max-time', '600',
-    '-D', headersPath, '-o', tmp,
-  ];
-  if (resume) args.push('-C', '-');
-  for (const h of conditionalHeaders) args.push('-H', h);
-  args.push(url);
-  await execFileAsync('curl', args, { timeout: IPGEO_DOWNLOAD_TIMEOUT_MS + 30_000 });
-  const text = await readFile(headersPath, 'utf8');
-  const blocks = text.split(/\r?\n\r?\n/).filter(Boolean);
-  const last = blocks[blocks.length - 1] || '';
-  const m = last.match(/^HTTP\/[\d.]+\s+(\d{3})/m);
-  return { status: m ? Number(m[1]) : 200, headerText: last };
-}
-
-async function ensureIpGeoFile(file) {
-  const target = path.join(IPGEO_DIR, file.name);
-  const tmp = `${target}.part`;
-  const headersPath = `${target}.headers`;
-  const partEtagPath = `${tmp}.etag`;
-  const metaPath = path.join(IPGEO_DIR, `${file.name}.meta.json`);
-  let meta = {};
-  try { meta = JSON.parse(await readFile(metaPath, 'utf8')); } catch {}
-  const url = `${IP2REGION_DATA_URL}/${file.name}`;
-  let headerText = '';
-
-  // 断点续传：仅在 .part 及其 ETag 都有效时续传，避免把两个版本拼在一起
-  let partSize = 0;
-  try { partSize = (await stat(tmp)).size; } catch {}
-  const partEtag = partSize ? (await readFile(partEtagPath, 'utf8').catch(() => '')) : '';
-  let resume = partSize > 0 && !!partEtag;
-  if (!resume) {
-    await rm(tmp, { force: true });
-    await rm(partEtagPath, { force: true });
-  }
-
-  // 优先用 curl：原生遵循 HTTP(S)_PROXY 等代理环境变量，适合 NAS/代理环境；
-  // 无 curl 时退回 Node 内置 fetch。
-  let useFetch = false;
-  let completed = false;
-  for (let attempt = 0; attempt < 2 && !completed; attempt++) {
-    const cond = [];
-    if (!resume) {
-      if (meta.etag) cond.push(`If-None-Match: ${meta.etag}`);
-      if (meta.lastModified) cond.push(`If-Modified-Since: ${meta.lastModified}`);
-    }
-    try {
-      const r = await curlIpGeo(url, tmp, headersPath, resume, cond);
-      headerText = r.headerText;
-      if (r.status === 304) {
-        await rm(tmp, { force: true });
-        await rm(partEtagPath, { force: true });
-        await rm(headersPath, { force: true });
-        return false;
-      }
-      if (r.status < 200 || r.status >= 300) throw new Error(`HTTP ${r.status}`);
-      const etag = (headerText.match(/^etag:\s*(.+)$/im) || [])[1]?.trim() || '';
-      // 续传中途远端换了版本：丢弃旧片段，重新完整下载
-      if (resume && etag && partEtag && etag !== partEtag) {
-        resume = false;
-        await rm(tmp, { force: true });
-        await rm(partEtagPath, { force: true });
-        continue;
-      }
-      const st = await stat(tmp);
-      if (st.size < file.minSize) throw new Error(`文件异常过小（${st.size} 字节）`);
-      await rename(tmp, target);
-      await rm(partEtagPath, { force: true });
-      await rm(headersPath, { force: true });
-      completed = true;
-    } catch (err) {
-      const failedHeaders = await readFile(headersPath, 'utf8').catch(() => '');
-      await rm(headersPath, { force: true });
-      if (err?.code === 'ENOENT') { useFetch = true; break; }
-      // 超时或 416（Range 不满足）：记录当前片段的 ETag 供下次续传，并完整重试一次
-      const failedEtag = (failedHeaders.match(/^etag:\s*(.+)$/im) || [])[1]?.trim() || partEtag;
-      if (failedEtag) await writeFile(partEtagPath, failedEtag).catch(() => {});
-      if (resume && attempt === 0) {
-        resume = false;
-        await rm(tmp, { force: true });
-        await rm(partEtagPath, { force: true });
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  if (!completed && useFetch) {
-    const headers = {};
-    if (meta.etag) headers['If-None-Match'] = meta.etag;
-    if (meta.lastModified) headers['If-Modified-Since'] = meta.lastModified;
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(IPGEO_DOWNLOAD_TIMEOUT_MS) });
-    if (res.status === 304) return false;
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length < file.minSize) throw new Error(`文件异常过小（${buf.length} 字节）`);
-    await writeFile(tmp, buf);
-    await rename(tmp, target);
-    headerText = [...res.headers].map(([k, v]) => `${k}: ${v}`).join('\n');
-    completed = true;
-  }
-  if (!completed) throw new Error('下载未完成');
-
-  const etag = (headerText.match(/^etag:\s*(.+)$/im) || [])[1]?.trim() || '';
-  const lastModified = (headerText.match(/^last-modified:\s*(.+)$/im) || [])[1]?.trim() || '';
-  await writeFile(metaPath, JSON.stringify({ etag, lastModified, size: (await stat(target)).size, time: Date.now() }));
-  return true;
-}
-
-/** 把镜像内的 gzip 种子解压到 IPGEO_DIR：流式解压，避免把 37 MB 的 v6 库整体读进内存。
- *  目标已存在且大小合理就跳过（保留上次下载的最新版本）；种子缺失或损坏时不阻断联网更新。 */
+/** 把镜像内的 gzip 种子解压到挂载目录：流式解压，避免把 37 MB 的 v6 库整体读进内存。
+ *  仅在缺失或文件过小时补一份，绝不覆盖用户手动放入的有效 xdb。 */
 async function seedIpGeoFiles() {
   for (const file of IPGEO_FILES) {
     const target = path.join(IPGEO_DIR, file.name);
@@ -720,10 +608,35 @@ async function seedIpGeoFiles() {
       await rename(tmp, target);
     } catch (err) {
       await rm(tmp, { force: true }).catch(() => {});
-      // 旧镜像没有 gzip 种子（ENOENT）属正常降级，其余失败才提示
       if (err?.code !== 'ENOENT') console.warn('ip2region seed failed:', file.name, errText(err));
     }
   }
+}
+
+/** 在宿主机挂载目录放一份中文更新说明，已存在则不覆盖（用户可自行编辑） */
+async function ensureIpGeoReadme() {
+  const target = path.join(IPGEO_DIR, 'README.md');
+  try {
+    await stat(target);
+    return;
+  } catch {}
+  try {
+    await copyFile(IPGEO_README_SRC, target);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') console.warn('ip2region README not installed:', errText(err));
+  }
+}
+
+/** 只用本地文件的大小与修改时间做指纹，检测用户手动替换 xdb，不访问网络 */
+async function localIpGeoFingerprint() {
+  const sigs = [];
+  for (const file of IPGEO_FILES) {
+    try {
+      const st = await stat(path.join(IPGEO_DIR, file.name));
+      if (st.size >= file.minSize) sigs.push(`${file.name}:${st.size}:${st.mtimeMs}`);
+    } catch {}
+  }
+  return sigs.join('|');
 }
 
 async function openIpGeoDatabases() {
@@ -731,7 +644,8 @@ async function openIpGeoDatabases() {
   for (const [family, file] of [[4, IPGEO_FILES[0]], [6, IPGEO_FILES[1]]]) {
     const target = path.join(IPGEO_DIR, file.name);
     try {
-      await stat(target);
+      const st = await stat(target);
+      if (st.size < file.minSize) continue;
       databases[family] = { format: 'xdb', path: target };
     } catch {}
   }
@@ -748,26 +662,27 @@ async function openIpGeoDatabases() {
 async function refreshIpGeo() {
   await mkdir(IPGEO_DIR, { recursive: true });
   await seedIpGeoFiles();
-  const initial = await openIpGeoDatabases();
-  if (initial) console.log('ip2region ready:', initial);
-  const warnings = [];
-  let updated = false;
-  for (const file of IPGEO_FILES) {
-    try {
-      if (await ensureIpGeoFile(file)) updated = true;
-    } catch (err) {
-      warnings.push(`${file.name}: ${err?.message || err}`);
-    }
+  await ensureIpGeoReadme();
+  const fingerprint = await localIpGeoFingerprint();
+  if (!fingerprint) {
+    console.warn('ip2region: 目录内没有可用的 xdb 文件，请手动放入 ip2region_v4/v6.xdb');
+    return;
   }
-  if (updated) {
+  if (fingerprint === ipGeoFingerprint && ipGeoQuery) return;
+  const hadQuery = !!ipGeoQuery;
+  try {
     const loaded = await openIpGeoDatabases();
-    if (loaded) console.log('ip2region updated:', loaded);
+    if (loaded) {
+      ipGeoFingerprint = fingerprint;
+      console.log(hadQuery ? 'ip2region reloaded:' : 'ip2region ready:', loaded);
+    }
+  } catch (err) {
+    // 手动替换的文件损坏时保留旧查询器，下次检查再重试
+    console.warn('ip2region open failed:', errText(err));
   }
-  if (!ipGeoQuery) throw new Error(`缺少 xdb 文件（${warnings.join('; ')}）`);
-  if (warnings.length) console.warn('ip2region update warnings:', warnings.join('; '));
 }
 
-// 启动后立即检查一次，之后默认每 3 小时定时重试（弱网首次超时也能在后续周期补齐更新）
+// 启动后立即加载一次，之后每分钟只看本地文件是否变化；用户手动替换 xdb 后自动热重载
 let ipGeoRefreshing = false;
 async function refreshIpGeoOnce() {
   if (ipGeoRefreshing) return;
@@ -781,7 +696,7 @@ async function refreshIpGeoOnce() {
   }
 }
 const ipGeoReady = refreshIpGeoOnce();
-const ipGeoTimer = setInterval(() => { void refreshIpGeoOnce(); }, IPGEO_REFRESH_INTERVAL_MS);
+const ipGeoTimer = setInterval(() => { void refreshIpGeoOnce(); }, IPGEO_LOCAL_CHECK_MS);
 ipGeoTimer.unref?.();
 
 /** 把 xdb 的 region 文本精简为「省 · 市」（国内）或「国家」（国外），0/空字段视为未知 */
