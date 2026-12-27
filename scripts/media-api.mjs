@@ -20,7 +20,8 @@ const IPGEO_FILES = [
   { name: 'ip2region_v6.xdb', minSize: 10_000_000 },
 ];
 // 只检查本地目录里 xdb 是否变化，用于手动替换后热重载；不访问网络
-const IPGEO_LOCAL_CHECK_MS = Math.max(10_000, Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000));
+const IPGEO_CHECK_RAW = Number(process.env.YRJ_IP2REGION_CHECK_MS || 60_000);
+const IPGEO_LOCAL_CHECK_MS = Number.isFinite(IPGEO_CHECK_RAW) ? Math.max(10_000, IPGEO_CHECK_RAW) : 60_000;
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -583,11 +584,12 @@ function sweepJobs() {
 }
 
 // ---- IP 归属地离线查询（ip2region 双栈 xdb，Apache-2.0）----
-// 地址库目录独立挂载到宿主机（默认 /ipgeo），由用户手动更新，程序不联网下载。
-// 镜像内置 gzip 种子（约 12 MB）：仅在该目录缺少文件时解压补一份作为首次兜底，
-// 之后不会覆盖用户放置的 xdb；每分钟检查本地文件变化，替换后自动热重载。
+// 地址库目录默认 /ipgeo（可选挂载到宿主机），由用户手动更新，程序不联网下载。
+// 镜像内置 gzip 种子（约 12 MB）：仅在启动时该目录缺少文件时解压补一份作为首次兜底，
+// 运行期间只会检查本地文件变化并热重载，不会再补种子或覆盖用户正在替换的文件。
 let ipGeoQuery = null;
 let ipGeoFingerprint = '';
+let ipGeoLoaded = false;
 
 /** 把镜像内的 gzip 种子解压到挂载目录：流式解压，避免把 37 MB 的 v6 库整体读进内存。
  *  仅在缺失或文件过小时补一份，绝不覆盖用户手动放入的有效 xdb。 */
@@ -659,10 +661,13 @@ async function openIpGeoDatabases() {
   return families.join('/');
 }
 
-async function refreshIpGeo() {
-  await mkdir(IPGEO_DIR, { recursive: true });
-  await seedIpGeoFiles();
-  await ensureIpGeoReadme();
+async function refreshIpGeo(seed = false) {
+  // 只有启动时补齐种子与说明文件；运行期间绝不写这个目录，避免打断用户手动替换 xdb
+  if (seed) {
+    await mkdir(IPGEO_DIR, { recursive: true });
+    await seedIpGeoFiles();
+    await ensureIpGeoReadme();
+  }
   const fingerprint = await localIpGeoFingerprint();
   if (!fingerprint) {
     console.warn('ip2region: 目录内没有可用的 xdb 文件，请手动放入 ip2region_v4/v6.xdb');
@@ -682,20 +687,21 @@ async function refreshIpGeo() {
   }
 }
 
-// 启动后立即加载一次，之后每分钟只看本地文件是否变化；用户手动替换 xdb 后自动热重载
+// 启动后立即补齐种子并加载；之后每分钟只看本地文件是否变化；用户手动替换 xdb 后自动热重载
 let ipGeoRefreshing = false;
-async function refreshIpGeoOnce() {
+async function refreshIpGeoOnce(seed = false) {
   if (ipGeoRefreshing) return;
   ipGeoRefreshing = true;
   try {
-    await refreshIpGeo();
+    await refreshIpGeo(seed);
   } catch (err) {
     console.warn('ip2region refresh failed:', err?.message || err);
   } finally {
     ipGeoRefreshing = false;
+    ipGeoLoaded = true;
   }
 }
-const ipGeoReady = refreshIpGeoOnce();
+const ipGeoReady = refreshIpGeoOnce(true);
 const ipGeoTimer = setInterval(() => { void refreshIpGeoOnce(); }, IPGEO_LOCAL_CHECK_MS);
 ipGeoTimer.unref?.();
 
@@ -731,8 +737,10 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
     if (req.method === 'GET' && url.pathname === '/ip-geo') {
-      // 首次启动下载期间最多等 5 秒；超时先返回空 label，前端稍后重试
-      await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 5000))]);
+      // 首次启动解压内置种子/加载地址库期间最多等 5 秒；超时先返回空 label，前端稍后重试
+      if (!ipGeoLoaded) {
+        await Promise.race([ipGeoReady, new Promise((r) => setTimeout(r, 5000))]);
+      }
       send(res, 200, { label: lookupIpGeoLabel(url.searchParams.get('ip') || '') });
       return;
     }
