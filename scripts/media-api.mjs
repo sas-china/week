@@ -5,9 +5,20 @@ import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { copyFile, link, lstat, mkdir, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
+import { isIP } from 'node:net';
 import path from 'node:path';
 
 const DATA_ROOT = path.resolve(process.env.YRJ_DATA_ROOT || '/data');
+// 可选的日志 IP 归属地在线查询：默认完全关闭（留空 = 不启用，行为与未配置时完全一致）。
+// 由部署者在 docker run 时自行配置查询地址模板（需含 {ip} 占位符），项目不内置任何第三方服务地址或数据；
+// 是否外发 IP、指向哪家服务、是否符合该服务的授权条款，均由部署者自行确认与负责。
+const ONLINE_GEO_URL = (process.env.YRJ_IP_GEO_ONLINE_URL || '').trim();
+const ONLINE_GEO_TEMPLATE = /^https?:\/\//i.test(ONLINE_GEO_URL) && ONLINE_GEO_URL.includes('{ip}') ? ONLINE_GEO_URL : '';
+const ONLINE_GEO_TIMEOUT_MS = 3000;
+// 归属地变化极慢，结果缓存 30 天，同一 IP 一个月内不重复消耗配额
+const ONLINE_GEO_CACHE_TTL_MS = 30 * 24 * 3600 * 1000;
+const ONLINE_GEO_CACHE_MAX = 5000;
+const onlineGeoCache = new Map();
 const PORT = Number(process.env.YRJ_MEDIA_PORT || 8788);
 const MAX_INPUT = 2 * 1024 * 1024 * 1024;
 const FFMPEG_TIMEOUT = 45 * 60 * 1000;
@@ -569,9 +580,188 @@ function sweepJobs() {
   }
 }
 
+/** 归一化用户输入/日志里的 IP：去引号与端口、去 IPv6 区域后缀、IPv4 映射的 IPv6 转回 IPv4；非法返回空串 */
+function normalizeIpGeoInput(rawIp) {
+  if (typeof rawIp !== 'string') return '';
+  let s = rawIp.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+  if (s.startsWith('[')) {
+    const end = s.indexOf(']');
+    if (end > 0) s = s.slice(1, end);
+  } else {
+    const v4Port = s.match(/^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/);
+    if (v4Port) s = v4Port[1];
+  }
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  s = s.toLowerCase();
+  if (!s || s.length > 45) return '';
+  let family = isIP(s);
+  if (!family) {
+    const portMatch = s.match(/^(.+):(\d{1,5})$/);
+    const port = portMatch ? Number(portMatch[2]) : 0;
+    if (portMatch && portMatch[1].includes(':') && port >= 1 && port <= 65535 && isIP(portMatch[1]) === 6) {
+      s = portMatch[1];
+      family = 6;
+    }
+  }
+  if (!family) return '';
+  if (family === 6) {
+    const dotted = s.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+    const hex = dotted ? null : s.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (dotted) {
+      s = dotted[1];
+    } else if (hex) {
+      const hi = Number.parseInt(hex[1], 16);
+      const lo = Number.parseInt(hex[2], 16);
+      s = `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+    }
+    if (dotted || hex) {
+      family = isIP(s);
+      if (!family) return '';
+    }
+  }
+  return s;
+}
+
+/** 仅公网 IP 才允许发给部署者配置的在线服务，避免把内网地址外发 */
+function isPublicIpGeo(ip) {
+  if (!ip) return false;
+  if (isIP(ip) === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+    return true;
+  }
+  const s = ip.toLowerCase();
+  if (s === '::' || s === '::1') return false;
+  const h = Number.parseInt(s.split(':')[0] || '0', 16);
+  if ((h & 0xfe00) === 0xfc00) return false; // fc00::/7 ULA
+  if ((h & 0xffc0) === 0xfe80) return false; // fe80::/10 link-local
+  if ((h & 0xff00) === 0xff00) return false; // ff00::/8 multicast
+  if (s.startsWith('2001:db8:')) return false; // documentation
+  return true;
+}
+
+function pickGeoText(obj, keys) {
+  for (const key of keys) {
+    const value = obj?.[key];
+    if (typeof value !== 'string') continue;
+    const text = value.trim();
+    if (text && text !== '0' && text !== 'null' && text !== '未知') return text;
+  }
+  return '';
+}
+
+// 中国省级名称短名表：仅对短名补「省」后缀，避免给「美国」等外区划误加
+const CN_PROVINCE_NAMES = new Set([
+  '北京', '上海', '天津', '重庆', '河北', '山西', '辽宁', '吉林', '黑龙江', '江苏', '浙江', '安徽',
+  '福建', '江西', '山东', '河南', '湖北', '湖南', '广东', '海南', '四川', '贵州', '云南', '陕西',
+  '甘肃', '青海', '台湾', '内蒙古', '广西', '西藏', '宁夏', '新疆', '香港', '澳门',
+]);
+
+/** 省份字段：已带后缀原样保留；中文省级短名补「省」；外文与其他文本原样返回 */
+function normalizeGeoProvince(text) {
+  if (!text) return '';
+  if (/(省|市|自治区|特别行政区|自治州|盟|地区)$/.test(text)) return text;
+  if (/[A-Za-z]/.test(text)) return text;
+  if (text === '香港') return '香港特别行政区';
+  if (text === '澳门') return '澳门特别行政区';
+  if (text === '台湾') return '台湾省';
+  return CN_PROVINCE_NAMES.has(text) ? `${text}省` : text;
+}
+
+/** 城市字段：中文短名补「市」，外文原样返回 */
+function normalizeGeoCity(text) {
+  if (!text) return '';
+  if (/市$/.test(text)) return text;
+  if (/[A-Za-z]/.test(text)) return text;
+  return `${text}市`;
+}
+
+/** 兼容常见 IP 库 JSON 字段（含 {code,data} 包装、data.location 嵌套、国内接口的 ipdata/pro 字段），中国显示「省 · 市」，国外显示国家 */
+function parseOnlineGeoLabel(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  let data = payload.data && typeof payload.data === 'object' ? payload.data : payload;
+  // IP数据云正式 API 字段在 data.location 下，自动下钻一层
+  if (data.location && typeof data.location === 'object') data = data.location;
+  // vore.top 等国内接口字段在 ipdata 下
+  if (data.ipdata && typeof data.ipdata === 'object') data = data.ipdata;
+  const country = pickGeoText(data, ['country', 'country_name', 'countryName', 'countryCode', 'country_code']);
+  const countryCode = pickGeoText(data, ['country_code', 'countryCode', 'country_code_iso3']).toUpperCase();
+  const isChina = country === '中国' || country === 'China' || country === 'CN' || countryCode === 'CN';
+  // 国外接口一定带国家字段；国内专用接口（vore.top/pconline 等）没有 country 字段，有省份就直接按国内解析
+  if (!isChina && country) return country || countryCode;
+  const province = normalizeGeoProvince(
+    pickGeoText(data, ['province', 'region', 'regionName', 'stateProv', 'state', 'info1', 'pro']),
+  );
+  const city = normalizeGeoCity(pickGeoText(data, ['city', 'city_name', 'cityName', 'info2', 'info3']));
+  const labels = [];
+  for (const part of [province, city]) {
+    if (!part || part === '中国') continue;
+    if (labels.some((existing) => existing.includes(part) || part.includes(existing))) continue;
+    labels.push(part);
+  }
+  // 只有明确识别为中国时才用「中国」兜底；国内专用接口解析不出任何字段时返回空
+  if (labels.length) return labels.join(' · ');
+  return isChina ? '中国' : '';
+}
+
+/** 调用部署者配置的在线服务查归属地：3 秒超时、失败静默返回空、成功缓存 30 天 */
+async function lookupOnlineIpGeo(ip) {
+  if (!ONLINE_GEO_TEMPLATE || !isPublicIpGeo(ip)) return '';
+  const now = Date.now();
+  const hit = onlineGeoCache.get(ip);
+  if (hit && hit.expires > now) return hit.label;
+  try {
+    const target = ONLINE_GEO_TEMPLATE.replaceAll('{ip}', encodeURIComponent(ip));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ONLINE_GEO_TIMEOUT_MS);
+    let text;
+    try {
+      const r = await fetch(target, { signal: controller.signal, headers: { Accept: 'application/json' } });
+      if (!r.ok) return '';
+      text = await r.text();
+    } finally {
+      clearTimeout(timer);
+    }
+    const label = parseOnlineGeoLabel(JSON.parse(text.slice(0, 8192)));
+    if (!label) return '';
+    if (onlineGeoCache.size >= ONLINE_GEO_CACHE_MAX) {
+      const oldest = onlineGeoCache.keys().next().value;
+      if (oldest !== undefined) onlineGeoCache.delete(oldest);
+    }
+    onlineGeoCache.set(ip, { label, expires: now + ONLINE_GEO_CACHE_TTL_MS });
+    return label;
+  } catch {
+    return '';
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', 'http://127.0.0.1');
   try {
+    if (req.method === 'GET' && url.pathname === '/ip-geo') {
+      // 未配置在线查询时返回 enabled:false，前端维持原有「仅显示登录 IP」的行为，不发任何外网请求
+      if (!ONLINE_GEO_TEMPLATE) {
+        send(res, 200, { label: '', enabled: false });
+        return;
+      }
+      const ip = normalizeIpGeoInput(url.searchParams.get('ip') || '');
+      // 非法或内网/保留地址不外发，直接返回空
+      const label = ip ? await lookupOnlineIpGeo(ip) : '';
+      send(res, 200, { label, enabled: true });
+      return;
+    }
     if (req.method === 'GET' && url.pathname === '/health') {
       send(res, 200, { ok: true, running, queued: queue.length, ffmpeg: true });
       return;

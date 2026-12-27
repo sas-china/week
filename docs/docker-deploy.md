@@ -72,6 +72,43 @@ docker run -d \
 - `-v /hdd/share/week:/data`：宿主机数据目录挂载到容器内数据目录，**这是数据持久化的关键**，请指向独立的持久目录。
 - `--restart unless-stopped`：开机/重启后自动拉起。
 
+### 可选：日志 IP 归属地在线查询
+
+操作日志默认只显示登录 IP。如需在 IP 后附带归属地（如 `登录 IP：240e:…（广东省 · 广州市）`），
+可在启动时配置在线查询地址模板（需含 `{ip}` 占位符）。**该变量默认留空 = 不启用**：
+不配置时接口不会发出任何外网请求，行为与不配置时完全一致。
+
+```bash
+docker run -d \
+  --name week \
+  --restart unless-stopped \
+  -p 99:80 \
+  -v /hdd/share/week:/data \
+  -e YRJ_IP_GEO_ONLINE_URL='https://app.ipdatacloud.com/v2/mcp_query?source=githup&ip={ip}' \
+  week:latest
+```
+
+也可以换成任意其他查询接口，只要地址含 `{ip}` 占位符、返回 JSON（兼容 `{code,data}` 包装、
+`data.location` 嵌套、`ipdata` 子对象与常见省市字段即可）。以下接口已实测可用：
+
+| 接口 | 地址模板 | 说明 |
+|---|---|---|
+| IP数据云 · 免 Key 核对 | `https://app.ipdatacloud.com/v2/mcp_query?source=githup&ip={ip}` | 精确到市，中国 IPv6 识别较好 |
+| IP数据云 · 正式 API | `https://api.ipdatacloud.com/v2/query?ip={ip}&key=您申请的key` | 官方付费 API，key 由套餐分配 |
+| VORE 免费接口 | `https://api.vore.top/api/IPdata?ip={ip}` | 免费无 Key、中文、支持 IPv6，省市级精度 |
+| 太平洋电脑网 | `https://whois.pconline.com.cn/ipJson.jsp?ip={ip}&json=true` | 免费无 Key、中文 |
+
+国际免费接口（如 `https://ipwho.is/{ip}`、`https://get.geojs.io/v1/ip/geo/{ip}.json`）也可用，
+但返回英文地名，对中国境内 IP 多数只能到省级或判不准。
+
+行为说明：
+
+- **隐私**：仅合法公网 IP 会被发往所配置的服务；内网、回环、保留地址一律不外发，直接返回空。
+- **健壮性**：单次查询 3 秒超时，失败静默返回空（界面只显示裸 IP），不影响任何其他功能。
+- **配额**：归属地变化极慢，同一 IP 的结果在服务端缓存 30 天（上限 5000 条），前端浏览器内也缓存 30 天，一个月内不重复查询、不重复消耗配额。
+- **合规**：项目代码与镜像不内置任何第三方服务地址、数据或商标；是否启用、指向哪家服务由部署者自行决定，
+  请自行确认所配置数据源的授权条款、调用限频与隐私政策，查询结果仅用于自有系统内的页面展示。
+
 > 容器内 nginx 以 root 运行（Dockerfile 中已处理），以便对挂载目录执行 WebDAV 写入。使用 NAS 挂载目录时，请确保该目录对容器可写。
 
 ## 访问与使用
