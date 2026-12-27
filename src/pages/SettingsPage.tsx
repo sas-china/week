@@ -19,6 +19,7 @@ import {
   type AuditLogEntry,
 } from '../utils/auditLog';
 import { startMediaCleanup, formatCleanupBytes } from '../utils/mediaCleanup';
+import { getIpGeoLabel } from '../utils/ipGeo';
 import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { subscribeSettings } from '../utils/appSettings';
 import { createAnonymizedExport, sha256 } from '../utils';
@@ -98,6 +99,9 @@ export default function SettingsPage() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState('');
+  // 登录 IP 归属地（可选）：部署变量未启用时接口返回 enabled:false，这里保持空映射、仅显示裸 IP
+  const [ipGeoLabels, setIpGeoLabels] = useState<Record<string, string>>({});
+  const ipGeoLabelsRef = useRef<Record<string, string>>({});
 
   const refreshAuditLogs = async (silent = false) => {
     const s = useFamilyStore.getState();
@@ -130,6 +134,41 @@ export default function SettingsPage() {
     return () => window.removeEventListener(AUDIT_LOG_UPDATED_EVENT, onUpdated);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverTarget, currentFilePath, project?.meta.familyName]);
+
+  // 批量解析展示中的登录 IP 归属地（最多 200 条）：并发限 4，失败/未启用时保持空、不影响展示
+  useEffect(() => {
+    const pending = Array.from(
+      new Set(
+        auditLogs
+          .slice()
+          .reverse()
+          .slice(0, 200)
+          .map((entry) => entry.ip)
+          .filter((ip) => ip && ip !== '未知' && !(ip in ipGeoLabelsRef.current)),
+      ),
+    );
+    if (!pending.length) return;
+    let cancelled = false;
+    const resolved: Record<string, string> = {};
+    void (async () => {
+      let index = 0;
+      const worker = async () => {
+        while (index < pending.length) {
+          const ip = pending[index++];
+          resolved[ip] = await getIpGeoLabel(ip);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()));
+      if (!cancelled && Object.keys(resolved).length) {
+        ipGeoLabelsRef.current = { ...ipGeoLabelsRef.current, ...resolved };
+        setIpGeoLabels(ipGeoLabelsRef.current);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auditLogs]);
 
   // 换家谱时自动署名跟着变；手动指定过就不再覆盖
   const operatorFamilyKey = project?.meta.familyName || '';
@@ -1230,7 +1269,7 @@ export default function SettingsPage() {
                             <div className="audit-log-content">{entry.content}</div>
                             <div className="audit-log-foot">
                               <span>修改人：{entry.operator}</span>
-                              <span>登录 IP：{entry.ip}</span>
+                              <span>登录 IP：{entry.ip}{ipGeoLabels[entry.ip] ? `（${ipGeoLabels[entry.ip]}）` : ''}</span>
                               {entry.source && <span>来源：{entry.source}</span>}
                             </div>
                           </div>
