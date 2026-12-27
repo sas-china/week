@@ -1,6 +1,31 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "versions": [
+    {
+      "version": "2.0.1",
+      "sections": [
+        {
+          "title": "安全加固",
+          "items": [
+            "升级 react-router-dom、vite 等依赖，修复已披露的安全漏洞。",
+            "加强 YRJ 加密档案的边界校验：损坏、截断或参数异常的档案会按密码错误提示，不再导致解密卡顿或异常。"
+          ]
+        },
+        {
+          "title": "字体与加载优化",
+          "items": [
+            "霞鹜文楷改用 WOFF2 格式，网页字体体积减小约 17.5 MB，页面加载更快。",
+            "补充随项目分发字体的许可证说明（OFL.txt / FONT-LICENSES.md）。"
+          ]
+        },
+        {
+          "title": "构建验证",
+          "items": [
+            "拉取请求（PR）新增 Docker amd64 构建验证，合并前即可发现镜像构建问题。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2.0.0",
       "sections": [
