@@ -13,7 +13,6 @@ import type { ServerTarget } from './serverViewer';
 import { getOperatorName } from './appPrefs';
 import { fetchArchiveBytes } from './serverViewer';
 import { archivePassword, isDualKeySealed, isSealed, resealSealedBytes, sealBytes } from './archiveCrypto';
-import { normalizeIp, parseIp } from './ipGeo';
 
 export const AUDIT_LOG_LIMIT = 3000;
 export const AUDIT_LOG_UPDATED_EVENT = 'week:audit-log-updated';
@@ -111,15 +110,10 @@ export function getClientIp(force = false): Promise<string> {
         const res = await fetch('/api/client-ip', { cache: 'no-store' });
         if (!res.ok) return '';
         const data = (await res.json()) as { ip?: unknown; xff?: unknown };
-        // 多层反代时 X-Forwarded-For 可能包含本机/内网跳点，优先取链中第一个公网 IP
-        const xffParts = typeof data.xff === 'string'
-          ? data.xff.split(',').map((part) => part.trim()).filter(Boolean)
-          : [];
-        const xffPublic = xffParts
-          .map((part) => normalizeIp(part))
-          .find((ip) => ip && parseIp(ip)?.kind === 'public') || '';
+        const xff = typeof data.xff === 'string' ? data.xff.split(',')[0].trim() : '';
         const direct = typeof data.ip === 'string' ? data.ip.trim() : '';
-        return xffPublic || normalizeIp(xffParts[0] || '') || normalizeIp(direct);
+        const candidate = xff || direct;
+        return /^[0-9a-fA-F:.]+$/.test(candidate) ? candidate : '';
       } catch {
         return '';
       }

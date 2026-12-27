@@ -1,7 +1,7 @@
 {
   "name": "week",
   "private": true,
-  "version": "2.1.3",
+  "version": "2.0.0",
   "description": "谱脉（Week）网页版 — 基于 React 与 Docker 部署的家谱管理应用。",
   "author": "Week",
   "license": "GPL-3.0-only",
@@ -15,9 +15,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview",
-    "fonts:licenses": "node scripts/add-font-licenses.mjs",
-    "fonts:licenses:check": "node scripts/add-font-licenses.mjs --check"
+    "preview": "vite preview"
   },
   "dependencies": {
     "@jsquash/jpeg": "^1.6.0",
@@ -31,7 +29,7 @@
     "lunar-javascript": "^1.7.7",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-router-dom": "^7.18.8",
+    "react-router-dom": "^7.11.0",
     "uuid": "^14.0.1",
     "zustand": "^5.0.14"
   },
@@ -42,6 +40,6 @@
     "@vitejs/plugin-react": "^6.0.2",
     "oxlint": "^1.69.0",
     "typescript": "~6.0.2",
-    "vite": "^8.4.6"
+    "vite": "^8.1.0"
   }
 }
