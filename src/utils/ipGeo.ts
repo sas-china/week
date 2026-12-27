@@ -19,8 +19,9 @@ const KIND_LABELS: Record<Exclude<IpKind, 'public'>, string> = {
   reserved: '保留地址',
 };
 
-const CACHE_KEY = 'week_ip_geo_cache_v2';
-const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+// 缓存 1 分钟：手动更新地址库后最多 1 分钟即可刷新；升 v3 让旧的 30 天缓存立即作废
+const CACHE_KEY = 'week_ip_geo_cache_v3';
+const CACHE_TTL_MS = 60 * 1000;
 const FAIL_TTL_MS = 2 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 500;
 const API_TIMEOUT_MS = 8000;
