@@ -453,17 +453,6 @@ export default function MainLayout() {
             <span>家谱导出</span>
           </button>
 
-          <NavLink
-            to="/print"
-            className={({ isActive }) =>
-              `sidebar-nav-item nav-item-print ${isActive ? 'active' : ''}`
-            }
-            title="宣纸古籍书册版式预览与浏览器打印（无登录/收费限制）"
-          >
-            <span className="nav-icon">📖</span>
-            <span>古籍排版</span>
-          </NavLink>
-
           <hr className="divider" style={{ margin: '8px 12px' }} />
 
           {webLocked ? (

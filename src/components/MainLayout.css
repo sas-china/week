@@ -1027,9 +1027,8 @@
   .nav-item-tree { order: 1; }
   .nav-item-persons { order: 2; }
   .nav-item-export { order: 3; }
-  .nav-item-print { order: 4; }
-  .nav-item-settings { order: 5; }
-  .nav-item-home { order: 6; }
+  .nav-item-settings { order: 4; }
+  .nav-item-home { order: 5; }
 
   .nav-item-export {
     color: var(--color-accent);
