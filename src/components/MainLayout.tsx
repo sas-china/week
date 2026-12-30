@@ -171,7 +171,7 @@ export default function MainLayout() {
     [familyName]
   );
 
-  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式/图谱式）：传统五种为 A4 分页书册，图谱式为单页树形图谱
+  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式）：五种 A4 分页书册 PDF
   const handleExportBook = useCallback(
     async (style: BookLayoutStyle, options?: BookExportOptions) => {
       if (useFamilyStore.getState().webLocked && !useFamilyStore.getState().historyPreview) {
@@ -453,6 +453,17 @@ export default function MainLayout() {
             <span>家谱导出</span>
           </button>
 
+          <NavLink
+            to="/print"
+            className={({ isActive }) =>
+              `sidebar-nav-item nav-item-print ${isActive ? 'active' : ''}`
+            }
+            title="宣纸古籍书册版式预览与浏览器打印（无登录/收费限制）"
+          >
+            <span className="nav-icon">📖</span>
+            <span>古籍排版</span>
+          </NavLink>
+
           <hr className="divider" style={{ margin: '8px 12px' }} />
 
           {webLocked ? (
@@ -621,6 +632,10 @@ export default function MainLayout() {
         onExportImage={handleExportImage}
         onExportHtml={handleExportHtml}
         onExportBook={handleExportBook}
+        onOpenPrintPreview={() => {
+          setSaveAsOpen(false);
+          navigate('/print');
+        }}
         notify={notify}
       />
 

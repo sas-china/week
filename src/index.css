@@ -811,7 +811,8 @@ html.near-scrollbar::-webkit-scrollbar-thumb {
     overflow: visible !important;
     background: #fff !important;
   }
-  body > *:not(.recovery-print-portal) {
+  /* 仅在恢复代码打印区存在时隐藏其余内容，避免影响「古籍排版」页的整页书册打印 */
+  body:has(.recovery-print-portal) > *:not(.recovery-print-portal) {
     display: none !important;
   }
   .recovery-print-portal {
