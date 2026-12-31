@@ -1120,7 +1120,8 @@ function djHeadHOf(p: PrintPerson, isSpouse: boolean): number {
   const labelH = label ? Array.from(label).length * 2.8 * 1.3 + 1.5 : 0;
   const nameFs = isSpouse ? 4.4 : 5.4;
   const nameH = Array.from(p.name).length * nameFs + 2.8 + 1 + 0.6;
-  return Math.max(16, labelH + nameH);
+  // 名讳框底边与横格线留 2.5mm 间距（与 .zp-dj-head padding-bottom 对应）
+  return Math.max(16, labelH + nameH + 2.5);
 }
 
 function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: string[]; gens: number[]; persons: string[]; head: number }> {

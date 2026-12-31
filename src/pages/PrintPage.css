@@ -715,7 +715,7 @@
   pointer-events: none;
 }
 
-/* 名讳头部格：称谓 + 框线名讳，底边贴横格线（不足高度留白） */
+/* 名讳头部格：称谓 + 框线名讳，底边与横格线留 2.5mm 间距（不足高度留白） */
 .zp-dj-head {
   flex: none;
   height: var(--dj-headH, 30mm);
@@ -724,6 +724,7 @@
   justify-content: flex-end;
   align-items: center;
   width: 100%;
+  padding-bottom: 2.5mm;
 }
 
 /* 行内世代签：黑底白字竖排窄栏，挂在横格线下方 */
