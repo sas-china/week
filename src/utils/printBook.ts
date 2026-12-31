@@ -1109,13 +1109,35 @@ function shixiFigures(data: PrintData, settings: PrintBookSettings): HalfDraft[]
 
 /** ===== 牒记（复刻 牒记-1 样张）：按世排列，行内世代黑签领起 =====
  * 一世一段：黑签窄栏领起，之后一人一栏（称谓 + 框线名讳 + 竖排行传），
- * 配偶独立栏随行；行传在 20mm 栏宽内自动折列，列距按字数自适应。 */
+ * 配偶独立栏随行；行传在 20mm 栏宽内自动折列，列距按字数自适应。
+ * 格子（复刻样张）：每半页一圈外框 + 栏间竖线贯穿全高 + 名讳栏下一条横格线
+ * 贯穿整页（名讳框底边贴线、黑签挂线下、行传自线下统一起排）。 */
 const DJ = { tagW: 9, colW: 20, headH: 18, bioFS: 2.45 };
 
-function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: string[]; gens: number[]; persons: string[] }> {
+/** 名讳栏头部高度（称谓 + 名讳框）：同一半页取最大值，统一横格线位置 */
+function djHeadHOf(p: PrintPerson, isSpouse: boolean): number {
+  const label = isSpouse ? '配' : p.label;
+  const labelH = label ? Array.from(label).length * 2.8 * 1.3 + 1.5 : 0;
+  const nameFs = isSpouse ? 4.4 : 5.4;
+  const nameH = Array.from(p.name).length * nameFs + 2.8 + 1 + 0.6;
+  return Math.max(16, labelH + nameH);
+}
+
+function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: string[]; gens: number[]; persons: string[]; head: number }> {
   const contentW = halfContentWidth(settings);
   const contentH = sheetSize(settings).h - 5 - 4 - 8;
-  const bioH = contentH - DJ.headH;
+  // 全谱最大头部高度：行传容字数按最坏情况预留，任何半页横格线以下都装得下
+  let maxHead = DJ.headH;
+  data.order.forEach((id) => {
+    const p = data.people[id];
+    if (!p || p.isSpouse || p.gen < data.minGen || p.gen > data.maxGen) return;
+    maxHead = Math.max(maxHead, djHeadHOf(p, false));
+    p.pei.forEach((sid) => {
+      const s = data.people[sid];
+      if (s?.isSpouse) maxHead = Math.max(maxHead, djHeadHOf(s, true));
+    });
+  });
+  const bioH = contentH - maxHead - 2;
   const charsPerLine = Math.max(8, Math.floor((bioH - 2) / (DJ.bioFS * 1.15)));
   const colHtml = (p: PrintPerson, isSpouse: boolean): string => {
     const chars = bioCharCount(p, data, !isSpouse);
@@ -1124,12 +1146,11 @@ function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: 
     const lh = Math.min(5.2, Math.max(3.3, (DJ.colW - 2) / textCols));
     const label = isSpouse ? '配' : p.label;
     return `<div class="zp-dj-col${isSpouse ? ' is-sp' : ''}" style="--dj-lh:${lh.toFixed(2)}mm">
-      ${label ? `<span class="zp-dj-label">${esc(label)}</span>` : ''}
-      <span class="zp-dj-name">${esc(p.name)}</span>
+      <div class="zp-dj-head">${label ? `<span class="zp-dj-label">${esc(label)}</span>` : ''}<span class="zp-dj-name">${esc(p.name)}</span></div>
       <div class="zp-dj-bio">${bioHtml(p, data, !isSpouse)}</div>
     </div>`;
   };
-  type Entry = { kind: 'tag' | 'col'; w: number; html: string; gen: number; persons: string[] };
+  type Entry = { kind: 'tag' | 'col'; w: number; html: string; gen: number; persons: string[]; head: number };
   const entries: Entry[] = [];
   for (let g = data.minGen; g <= data.maxGen; g++) {
     const ids = (data.gens.get(g) || []).filter((id) => {
@@ -1137,35 +1158,39 @@ function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: 
       return p && !p.isSpouse;
     });
     if (!ids.length) continue;
-    entries.push({ kind: 'tag', w: DJ.tagW, html: `<div class="zp-dj-tag"><span><i>${esc(shortGenLabel(g))}</i></span></div>`, gen: g, persons: [] });
+    entries.push({ kind: 'tag', w: DJ.tagW, html: `<div class="zp-dj-tag"><span><i>${esc(shortGenLabel(g))}</i></span></div>`, gen: g, persons: [], head: 0 });
     ids.forEach((id) => {
       const p = data.people[id];
       const persons = [id, ...p.pei.filter((sid) => data.people[sid]?.isSpouse)];
       let html = colHtml(p, false);
+      let head = djHeadHOf(p, false);
       p.pei.forEach((sid) => {
         const s = data.people[sid];
-        if (s?.isSpouse) html += colHtml(s, true);
+        if (s?.isSpouse) {
+          html += colHtml(s, true);
+          head = Math.max(head, djHeadHOf(s, true));
+        }
       });
-      entries.push({ kind: 'col', w: DJ.colW * (1 + p.pei.filter((sid) => data.people[sid]?.isSpouse).length), html, gen: g, persons });
+      entries.push({ kind: 'col', w: DJ.colW * (1 + p.pei.filter((sid) => data.people[sid]?.isSpouse).length), html, gen: g, persons, head });
     });
   }
   // 装半页：整栏不可拆；世代签不孤悬（放不下时随下一栏挪到新半页）
-  const halves: Array<{ items: string[]; gens: number[]; persons: string[] }> = [];
-  let cur: { items: string[]; gens: number[]; persons: string[]; w: number } | null = null;
+  const halves: Array<{ items: string[]; gens: number[]; persons: string[]; head: number }> = [];
+  let cur: { items: string[]; gens: number[]; persons: string[]; w: number; head: number } | null = null;
   const flush = () => {
     if (cur && cur.items.length) {
-      halves.push({ items: cur.items, gens: Array.from(new Set(cur.gens)), persons: cur.persons });
+      halves.push({ items: cur.items, gens: Array.from(new Set(cur.gens)), persons: cur.persons, head: Math.max(DJ.headH, cur.head) });
     }
     cur = null;
   };
   for (let ei = 0; ei < entries.length; ei++) {
     const e = entries[ei];
-    if (!cur) cur = { items: [], gens: [], persons: [], w: 0 };
+    if (!cur) cur = { items: [], gens: [], persons: [], w: 0, head: 0 };
     if (cur.w + e.w > contentW && cur.items.length) {
       const lastWasTag = cur.items[cur.items.length - 1].startsWith('<div class="zp-dj-tag"');
       if (lastWasTag) cur.items.pop();
       flush();
-      cur = { items: [], gens: [], persons: [], w: 0 };
+      cur = { items: [], gens: [], persons: [], w: 0, head: 0 };
       if (lastWasTag) {
         // 世代签挪到新半页领起
         const tagEntry = entries[ei - 1];
@@ -1178,6 +1203,7 @@ function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: 
     }
     cur.items.push(e.html);
     cur.w += e.w;
+    cur.head = Math.max(cur.head, e.head);
     if (!cur.gens.includes(e.gen)) cur.gens.push(e.gen);
     cur.persons.push(...e.persons);
   }
@@ -1265,7 +1291,7 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
       drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
     } else halves.forEach((h) => {
       drafts.push({
-        html: `<div class="zp-dj-flow">${h.items.join('')}</div>`,
+        html: `<div class="zp-dj-flow" style="--dj-headH:${h.head.toFixed(2)}mm">${h.items.join('')}</div>`,
         gens: h.gens,
         personIds: h.persons,
       });

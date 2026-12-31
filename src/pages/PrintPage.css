@@ -693,6 +693,7 @@
   height: 100%;
   overflow: hidden;
   box-sizing: border-box;
+  position: relative;
   /* 复刻 牒记-1 样张：正文区一圈外框（格子） */
   border: 1px solid rgba(42, 33, 24, 0.55);
 }
@@ -702,13 +703,36 @@
   border-left: 1px solid rgba(42, 33, 24, 0.38);
 }
 
-/* 行内世代签：黑底白字竖排窄栏 */
+/* 横格线：名讳栏下一条贯穿整页的横线（--dj-headH 由排版按该半页最高名讳栏给出），
+   名讳框底边贴线、世代黑签挂线下、行传自线下统一起排 */
+.zp-dj-flow::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--dj-headH, 30mm);
+  border-top: 1px solid rgba(42, 33, 24, 0.55);
+  pointer-events: none;
+}
+
+/* 名讳头部格：称谓 + 框线名讳，底边贴横格线（不足高度留白） */
+.zp-dj-head {
+  flex: none;
+  height: var(--dj-headH, 30mm);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  width: 100%;
+}
+
+/* 行内世代签：黑底白字竖排窄栏，挂在横格线下方 */
 .zp-dj-tag {
   flex: 0 0 9mm;
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: 1mm;
+  padding-top: calc(var(--dj-headH, 30mm) + 1.2mm);
   box-sizing: border-box;
 }
 
