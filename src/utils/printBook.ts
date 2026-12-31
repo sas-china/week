@@ -15,7 +15,7 @@ export const PAPER_SPECS: Record<PrintBookSettings['paper'], { label: string; w:
 
 export const PRINT_STYLE_INFO: Record<PrintBookSettings['style'], { label: string; desc: string }> = {
   oushi: { label: '欧式', desc: '一世一横格，世代黑签领带，谱名大字配竖排行传自右向左装带' },
-  sushi: { label: '苏式', desc: '世代黑签列于右缘，按世代分段：框线名讳大字、朱红配偶列、竖排行传多列' },
+  sushi: { label: '苏式', desc: '纵向吊线骨架：世代向下父子吊连，框线名讳大字、朱红配偶列、竖排行传挂于框左，世代黑签列右缘' },
   diejii: { label: '牒记', desc: '按世排列：行内世代黑签领起，一人一栏框线名讳配竖排行传，配偶随列' },
   xiandai: { label: '现代', desc: '横排表格：关系／姓名／行传，按行高装页，简明易读' },
   diaoxian: { label: '吊线图', desc: '纵向吊线：始祖居上世代向下，双线框名讳、配偶珠垂挂，世代黑签列右缘' },
@@ -288,134 +288,274 @@ function oushiBandHtml(gen: number, ids: string[], data: PrintData): string {
   </div>`;
 }
 
-/** ===== 苏式（复刻 苏式-1 样张）：世代黑签列于右缘，按世代分段装行 =====
- * 一段一世：段内一人一条（框线名讳大字 + 朱红配偶列 + 竖排行传多列）自右向左流，
- * 行传装满整行再换行续排；每半页 3 行，世代签标在该世代段首行右缘。 */
-const SU = {
-  bioLH: 5.56,   // 行传列距 mm
-  bioFS: 2.91,   // 行传字号 mm
-  nameW: 9,      // 名讳框宽 mm
+/** ===== 苏式（复刻 苏式-1 样张）：纵向吊线骨架 + 行传挂靠（欧苏合璧）=====
+ * 世代沿页面纵向向下生长，父子以肘线吊连（长子贴父右缘吊线垂直，余子向左展开）；
+ * 名讳双线大字框居右，朱红配偶列与竖排行传挂于框左（自右向左读）；
+ * 世代黑签列于每页右缘，页眉标世代范围。
+ * 全谱按树形展开为一张自右向左延展的横卷，卷宽按半页切分：
+ * 第 0 列即第一张右半页，向左依次续页；世代行按高度分卷（承上页／接下页）。 */
+const SU2 = {
+  fsBox: 5.4,    // 名讳字高 mm
+  fsLabel: 2.5,  // 称谓小字高 mm
+  fsPei: 3.3,    // 配偶列字高 mm
+  fsBio: 2.9,    // 行传字高 mm
+  bioLH: 5.5,    // 行传列距 mm
   peiW: 4.8,     // 配偶列宽 mm
   railW: 8,      // 右缘世代签轨宽 mm
-  rowsPerHalf: 3, // 每半页段行数
+  headH: 9,      // 页眉高 mm
+  rowMinH: 34,   // 世代行最小高 mm
+  rowGap: 6,     // 世代行间隙 mm
+  hGap: 7,       // 兄弟占位横向间隙 mm
+  treeGap: 16,   // 多支树横向间隙 mm
+  boxPad: 1.9,   // 名框内边距 mm
 };
 
-interface SuSeg {
-  id: string;
-  /** 行传已排过的列数（跨行续排偏移） */
-  s: number;
-  /** 本行占用的列数 */
-  span: number;
-  /** 行传总列数 */
-  k: number;
-  /** 段首（带名讳框与配偶列） */
-  first: boolean;
-  peiIds: string[];
+interface SuSize {
+  /** 节点总宽（名框 + 配偶列 + 行传） */
+  w: number;
+  boxW: number;
+  boxH: number;
+  bioW: number;
 }
 
-interface SuRow {
-  /** 段首行标记的世代（续行为 null） */
-  tagGen: number | null;
-  /** 本行实际世代（用于书眉范围） */
-  gen: number;
-  segs: SuSeg[];
-}
-
-function suLayout(data: PrintData, settings: PrintBookSettings): { rows: SuRow[]; rowH: number; colG: number; colN: number } {
-  const size = sheetSize(settings);
-  const isTongzi = settings.printMode === 'tongzi';
-  // 半页宽 - zp-half 左右 padding - zp-body padding-right - 右缘签轨
-  const contentW = size.w / 2 - (isTongzi ? 9 : 10) - 8 - 5 - SU.railW;
-  const contentH = size.h - 5 - 4 - 8;
-  const rowH = contentH / SU.rowsPerHalf;
-  const colN = Math.max(8, Math.floor(contentW / SU.bioLH));
-  const colG = contentW / colN;
-  // 每列可容字数：列高减上下留白
-  const cpc = Math.max(6, Math.floor((rowH - 5) / (SU.bioFS * 1.1)));
-  const nameUnits = Math.ceil(SU.nameW / SU.bioLH);
-  const rows: SuRow[] = [];
-  let cur: SuRow | null = null;
-  let curGen = -1;
-  let used = 0;
-  const newRow = (gen: number, tag: boolean) => {
-    cur = { tagGen: tag ? gen : null, gen, segs: [] };
-    rows.push(cur);
-    used = 0;
-  };
-  // 按世递增排列（与 苏式-1 样张一致：一世至五世顺序推进），世内保持档案顺序
-  for (let g = data.minGen; g <= data.maxGen; g++) {
-    const ids = (data.gens.get(g) || []).filter((id) => {
-      const p = data.people[id];
-      return p && !p.isSpouse;
-    });
-    ids.forEach((id) => {
-      const p = data.people[id];
-      if (p.gen !== curGen) {
-        newRow(p.gen, true);
-        curGen = p.gen;
-      }
-    const peiIds = p.pei.filter((sid) => data.people[sid]?.isSpouse);
-    const k = Math.max(1, Math.ceil(bioCharCount(p, data, true) / cpc));
-    const headUnits = nameUnits + peiIds.length;
-    let c = 0;
-    while (c < k) {
-      const row = cur as SuRow;
-      const rest = colN - used;
-      const headNow = c === 0 ? headUnits : 0;
-      if (rest < headNow + 1) {
-        if (c === 0 && headNow + 1 > colN) {
-          // 极端：名讳+配偶占满整行仍不够，允许首行溢出裁切
-          const span = Math.max(1, colN - headNow);
-          row.segs.push({ id, s: c, span: Math.min(k - c, span), k, first: true, peiIds });
-          c += span;
-          used = colN;
-          if (c < k) newRow(curGen, false);
-          continue;
-        }
-        newRow(curGen, false);
-        continue;
-      }
-      const span = Math.min(k - c, rest - headNow);
-      row.segs.push({ id, s: c, span, k, first: c === 0, peiIds: c === 0 ? peiIds : [] });
-      c += span;
-      used += span + headNow;
-      if (c < k) newRow(curGen, false);
-    }
-    });
+function sushiFigures(data: PrintData, settings: PrintBookSettings): HalfDraft[] {
+  const { nodes, order } = figForest(data);
+  if (!order.length) {
+    return [{ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] }];
   }
-  return { rows, rowH, colG, colN };
-}
+  const paper = PAPER_SPECS[settings.paper];
+  const isTz = settings.printMode === 'tongzi';
+  // 半页宽 = 纸型宽（sheet = 纸型宽 × 2，左右各一张对页）；zp-body-fig 无右内边距
+  const colW = paper.w - (isTz ? 9 : 10) - 8;
+  const bodyH = paper.h - 9.5;                       // 半页正文区高 mm
+  const CW = Math.max(60, colW - SU2.railW - 1.5);   // 每列树区宽 mm
+  const OY = SU2.headH + 2;                          // 树区顶部（页眉之下）
+  const availH = bodyH - OY - 4;
 
-/** 半页苏式 HTML：行自上而下，行内条目自右向左，世代签列于右缘签轨 */
-function suHalfHtml(rowsSlice: SuRow[], rowH: number, data: PrintData): string {
-  const segHtml = (seg: SuSeg): string => {
-    const p = data.people[seg.id];
-    if (!p) return '';
-    const headW = seg.first ? SU.nameW + seg.peiIds.length * SU.peiW : 0;
-    const bioW = seg.k * SU.bioLH;
-    const w = bioW + headW;
-    const segW = seg.span * SU.bioLH + headW;
-    const left = -seg.s * SU.bioLH;
-    const head = seg.first
-      ? `<div class="zp-su-frame">${esc(p.name)}</div>${seg.peiIds.map((sid) => {
-          const s = data.people[sid];
-          return s ? `<div class="zp-su-pei">${esc(`配${s.name}`)}</div>` : '';
-        }).join('')}`
-      : '';
-    return `<div class="zp-su-seg" style="width:${segW.toFixed(2)}mm"><div class="zp-su-entry" style="width:${w.toFixed(2)}mm;left:${left.toFixed(2)}mm">${head}<div class="zp-su-bio" style="width:${bioW.toFixed(2)}mm">${bioHtml(p, data, !p.isSpouse)}</div></div></div>`;
+  const kidsOf = (id: string) => nodes[id].zi.filter((c) => nodes[c]);
+  const peiOf = (id: string) => (data.people[id].pei || []).filter((sid) => data.people[sid]?.isSpouse);
+  const boxW = SU2.fsBox + SU2.boxPad * 2 + 3.4;
+  const headWOf = (id: string) => boxW + 1.2 + peiOf(id).length * SU2.peiW;
+  const boxHOf = (p: PrintPerson): number => {
+    const n = Array.from(p.name).length;
+    const l = p.label ? Array.from(p.label).length : 0;
+    return SU2.boxPad * 2 + n * SU2.fsBox * 1.12 + (l ? l * SU2.fsLabel * 1.1 + 1.2 : 0);
   };
-  const rowsHtml = rowsSlice.map((row, idx) =>
-    `<div class="zp-su-row" style="top:${(idx * rowH).toFixed(2)}mm">${row.segs.map(segHtml).join('')}</div>`
-  ).join('');
-  const tagsHtml = rowsSlice.map((row, idx) =>
-    row.tagGen != null
-      ? `<div class="zp-su-tag" style="top:${(idx * rowH + 1.2).toFixed(2)}mm"><span><i>${esc(shortGenLabel(row.tagGen))}</i></span></div>`
-      : ''
-  ).join('');
-  return `<div class="zp-sutab" style="--su-rowH:${rowH.toFixed(2)}mm;--su-colG:${SU.bioLH}mm">
-    <div class="zp-su-rail">${tagsHtml}</div>
-    ${rowsHtml}
-  </div>`;
+  const peiHOf = (id: string): number => {
+    const ps = peiOf(id).map((sid) => Array.from(`配${data.people[sid]?.name || ''}`).length);
+    return ps.length ? Math.max(...ps) * SU2.fsPei * 1.12 + 3 : 0;
+  };
+  // 行传塞进单列树区所需的最小行高（防超宽裁切）
+  const bioMinHOf = (p: PrintPerson): number => {
+    const chars = bioCharCount(p, data, true);
+    const maxCols = Math.max(3, Math.floor((CW - headWOf(p.id) - 3) / SU2.bioLH));
+    return Math.ceil(chars / maxCols) * SU2.fsBio * 1.16 + 4;
+  };
+
+  const gensAll = Array.from(new Set(order.map((id) => nodes[id].gen))).sort((a, b) => a - b);
+  const natH: Record<number, number> = {};
+  gensAll.forEach((g) => {
+    let h = SU2.rowMinH;
+    order.forEach((id) => {
+      if (nodes[id].gen !== g) return;
+      const p = data.people[id];
+      if (!p) return;
+      h = Math.max(h, boxHOf(p) + 3, peiHOf(id) + 3, bioMinHOf(p));
+    });
+    natH[g] = h;
+  });
+
+  // 世代行按高度分卷：每卷装尽量多的连续世代
+  const canvases: number[][] = [];
+  {
+    let cur: number[] = [];
+    let acc = 0;
+    gensAll.forEach((g) => {
+      const need = natH[g] + (cur.length ? SU2.rowGap : 0);
+      if (cur.length && acc + need > availH) {
+        canvases.push(cur);
+        cur = [];
+        acc = 0;
+      }
+      acc += natH[g] + (cur.length ? SU2.rowGap : 0);
+      cur.push(g);
+    });
+    if (cur.length) canvases.push(cur);
+  }
+
+  const drafts: HalfDraft[] = [];
+  canvases.forEach((gens, ci) => {
+    // 行高按比例填满整页（上限 2 倍），余量留白于底部
+    const sumNat = gens.reduce((a, g) => a + natH[g], 0);
+    const gaps = SU2.rowGap * (gens.length - 1);
+    const scale = Math.min(1.6, Math.max(1, (availH - gaps) / sumNat));
+    const rowH: Record<number, number> = {};
+    const rowTop: Record<number, number> = {};
+    let accY = 0;
+    gens.forEach((g) => {
+      rowTop[g] = accY;
+      rowH[g] = natH[g] * scale;
+      accY += rowH[g] + SU2.rowGap;
+    });
+    const treeH = accY - SU2.rowGap;
+    const inGen = (id: string) => gens.includes(nodes[id].gen);
+
+    // 节点尺寸（行高确定后）
+    const sizes: Record<string, SuSize> = {};
+    order.forEach((id) => {
+      if (!inGen(id)) return;
+      const p = data.people[id];
+      const bioH = rowH[nodes[id].gen] - 2.5 - 1.6;
+      const cpc = Math.max(6, Math.floor(bioH / (SU2.fsBio * 1.16)));
+      const chars = bioCharCount(p, data, true);
+      const cols = Math.max(1, Math.ceil(chars / cpc));
+      const bioW = cols * SU2.bioLH + 1.6;
+      sizes[id] = { w: headWOf(id) + bioW, boxW, boxH: boxHOf(p), bioW };
+    });
+
+    // 纵向树右起装排：长子贴父右缘（吊线垂直），余子向左展开；越界挪下一列
+    const subW: Record<string, number> = {};
+    const subCalc = (id: string): number => {
+      const ks = kidsOf(id).filter(inGen);
+      let s = sizes[id].w;
+      if (ks.length) s = Math.max(s, ks.reduce((a, k) => a + subCalc(k), 0) + SU2.hGap * (ks.length - 1));
+      subW[id] = s;
+      return s;
+    };
+    const nodeD: Record<string, number> = {};
+    // 连续装排：长子贴父右缘（吊线垂直），余子向左紧挨展开；
+    // 越过列界的部分交由各列视口平移裁切，跨页缝自然衔接
+    const place = (id: string, d: number): number => {
+      nodeD[id] = d;
+      const ks = kidsOf(id).filter(inGen);
+      if (!ks.length) return d + subCalc(id);
+      let cur = d;
+      ks.forEach((k) => { cur = place(k, cur) + SU2.hGap; });
+      return cur - SU2.hGap;
+    };
+    // 主支居右：子孙占位最宽的根树排在最右（数据顺序作次序兜底）
+    const canvasRoots = order.filter((id) => inGen(id) && (!data.people[id].fu || !nodes[data.people[id].fu] || !inGen(data.people[id].fu)))
+      .map((id) => ({ id, w: subCalc(id) }))
+      .sort((a, b) => b.w - a.w)
+      .map((e) => e.id);
+    let dCursor = 0;
+    canvasRoots.forEach((r) => { dCursor = place(r, dCursor) + SU2.treeGap; });
+
+    // 同世代行防撞（保险）
+    gens.forEach((g) => {
+      const ids = order.filter((id) => inGen(id) && nodes[id].gen === g).sort((a, b) => nodeD[a] - nodeD[b]);
+      for (let i = 1; i < ids.length; i++) {
+        const minD = nodeD[ids[i - 1]] + sizes[ids[i - 1]].w + SU2.hGap;
+        if (nodeD[ids[i]] < minD) nodeD[ids[i]] = minD;
+      }
+    });
+
+    let totalD = 0;
+    order.forEach((id) => { if (inGen(id)) totalD = Math.max(totalD, nodeD[id] + sizes[id].w); });
+    const N = Math.max(1, Math.ceil(totalD / CW));
+    const totalW = N * CW;
+    const canvasH = OY + treeH + 2;
+    const colOf = (id: string) => Math.min(N - 1, Math.floor(nodeD[id] / CW));
+
+    // 吊线（画布坐标 mm）：父框底中 → 垂线 → 半程横母线 → 各子框顶中。
+    // 跨代错乱的边（数据里子代世次 ≤ 父代或跳代）不画线，避免逆行长线
+    const lines: string[] = [];
+    const dots: string[] = [];
+    /** 接下页／承上页标记所在列：跨卷续线经过的列都要就近提示 */
+    const colMarksOut = new Set<number>();
+    const colMarksIn = new Set<number>();
+    const cxOf = (id: string) => totalW - nodeD[id] - sizes[id].boxW / 2;
+    order.forEach((id) => {
+      if (!inGen(id)) return;
+      const cx = cxOf(id);
+      const y1 = OY + rowTop[nodes[id].gen] + sizes[id].boxH;
+      const ksIn = kidsOf(id).filter((c) => inGen(c) && nodes[c].gen === nodes[id].gen + 1);
+      const ksNext = kidsOf(id).filter((c) => !inGen(c));
+      if (ksIn.length) {
+        const ky0 = OY + rowTop[nodes[ksIn[0]].gen];
+        const busY = (y1 + ky0) / 2;
+        lines.push(`M ${cx.toFixed(2)} ${y1.toFixed(2)} V ${busY.toFixed(2)}`);
+        dots.push(`<circle cx="${cx.toFixed(2)}" cy="${y1.toFixed(2)}" r="0.55"/>`);
+        const xs = ksIn.map(cxOf).sort((a, b) => a - b);
+        if (xs.length > 1) lines.push(`M ${xs[0].toFixed(2)} ${busY.toFixed(2)} H ${xs[xs.length - 1].toFixed(2)}`);
+        ksIn.forEach((k) => {
+          const ky = OY + rowTop[nodes[k].gen];
+          lines.push(`M ${cxOf(k).toFixed(2)} ${busY.toFixed(2)} V ${ky.toFixed(2)}`);
+          dots.push(`<circle cx="${cxOf(k).toFixed(2)}" cy="${ky.toFixed(2)}" r="0.55"/>`);
+        });
+      }
+      if (ksNext.length) {
+        // 子在下一卷：垂线引至卷底，「接下页」就近标记
+        lines.push(`M ${cx.toFixed(2)} ${y1.toFixed(2)} V ${(OY + treeH + 1).toFixed(2)}`);
+        colMarksOut.add(colOf(id));
+      }
+    });
+    // 上一卷垂下的续线：从卷顶引至节点顶，「承上页」就近标记
+    order.forEach((id) => {
+      if (!inGen(id)) return;
+      const fu = data.people[id].fu;
+      if (fu && nodes[fu] && !inGen(fu)) {
+        lines.push(`M ${cxOf(id).toFixed(2)} ${(OY - 2).toFixed(2)} V ${(OY + rowTop[nodes[id].gen]).toFixed(2)}`);
+        colMarksIn.add(colOf(id));
+      }
+    });
+
+    // 节点 HTML（整卷一份，各列视口平移裁切）
+    const nodesHtml = order.filter(inGen).map((id) => {
+      const p = data.people[id];
+      const s = sizes[id];
+      const left = totalW - nodeD[id] - s.w;
+      const top = OY + rowTop[nodes[id].gen];
+      const rh = rowH[nodes[id].gen];
+      const rel = p.label || (p.fu ? '' : '始祖');
+      const peis = peiOf(id).map((sid) =>
+        `<div class="zp-su2-pei" style="width:${SU2.peiW.toFixed(2)}mm;font-size:${SU2.fsPei}mm">${esc(`配${data.people[sid]?.name || ''}`)}</div>`
+      ).join('');
+      return `<div class="zp-su2-node" style="left:${left.toFixed(2)}mm;top:${top.toFixed(2)}mm;width:${s.w.toFixed(2)}mm;height:${rh.toFixed(2)}mm">` +
+        `<div class="zp-su2-box" style="width:${s.boxW.toFixed(2)}mm;font-size:${SU2.fsBox}mm">${rel ? `<i style="font-size:${SU2.fsLabel}mm">${esc(rel)}</i>` : ''}<b>${esc(p.name)}</b></div>` +
+        peis +
+        `<div class="zp-su2-bio" style="width:${s.bioW.toFixed(2)}mm;height:${(rh - 2.5).toFixed(2)}mm;line-height:${SU2.bioLH}mm;font-size:${SU2.fsBio}mm">${bioHtml(p, data, true)}</div>` +
+        `</div>`;
+    }).join('');
+
+    const canvasInner = `<svg class="zp-su2-lines" viewBox="0 0 ${totalW.toFixed(2)} ${canvasH.toFixed(2)}" width="${totalW.toFixed(2)}mm" height="${canvasH.toFixed(2)}mm" aria-hidden="true"><path d="${lines.join('')}" fill="none" stroke-width="0.28" stroke-linecap="round"/>${dots.join('')}</svg>${nodesHtml}`;
+
+    // 每列切出一个半页
+    const colGenSets: Record<number, number[]> = {};
+    const colPersons: Record<number, string[]> = {};
+    order.filter(inGen).forEach((id) => {
+      const k = colOf(id);
+      if (!colGenSets[k]) colGenSets[k] = [];
+      if (!colGenSets[k].includes(nodes[id].gen)) colGenSets[k].push(nodes[id].gen);
+      if (!colPersons[k]) colPersons[k] = [];
+      colPersons[k].push(id, ...peiOf(id));
+    });
+
+    for (let k = 0; k < N; k++) {
+      const headText = [settings.book.fang, genRangeLabel(gens)].filter(Boolean).join('　');
+      const tagsHtml = gens.filter((g) => (colGenSets[k] || []).includes(g)).map((g) => {
+        const th = Math.min(rowH[g] - 3, 22);
+        const ty = OY + rowTop[g] + (rowH[g] - th) / 2;
+        return `<div class="zp-su2-tag" style="top:${ty.toFixed(2)}mm;height:${th.toFixed(2)}mm"><span><i>${esc(shortGenLabel(g))}</i></span></div>`;
+      }).join('');
+      const marks: string[] = [];
+      if (ci > 0 && colMarksIn.has(k)) marks.push(`<div class="zp-su2-mark" style="top:1.2mm;left:50%;transform:translateX(-50%)"><span>承上页</span></div>`);
+      if (ci < canvases.length - 1 && colMarksOut.has(k)) marks.push(`<div class="zp-su2-mark" style="bottom:1.2mm;left:50%;transform:translateX(-50%)"><span>接下页</span></div>`);
+      const html = `<div class="zp-su2" style="width:${colW.toFixed(2)}mm;height:${bodyH.toFixed(2)}mm">` +
+        (headText ? `<div class="zp-su2-head">${esc(headText)}</div>` : '') +
+        `<div class="zp-su2-canvas" style="width:${totalW.toFixed(2)}mm;height:${canvasH.toFixed(2)}mm;left:${(colW - SU2.railW + k * CW - totalW).toFixed(2)}mm">${canvasInner}</div>` +
+        tagsHtml +
+        marks.join('') +
+        `</div>`;
+      drafts.push({
+        html,
+        gens: (colGenSets[k] || []).slice().sort((a, b) => a - b),
+        personIds: colPersons[k] || [],
+        noHead: true,
+      });
+    }
+  });
+  return drafts;
 }
 
 /** ===== 图式：吊线图（垂珠长卷）与世系图（五世一图）=====
@@ -1110,20 +1250,8 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
       });
     }
   } else if (style === 'sushi') {
-    // 苏式：世代分段装行，右缘世代签；每半页 3 行
-    const { rows, rowH } = suLayout(data, settings);
-    if (!rows.length) {
-      drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
-    } else {
-      for (let i = 0; i < rows.length; i += SU.rowsPerHalf) {
-        const slice = rows.slice(i, i + SU.rowsPerHalf);
-        drafts.push({
-          html: suHalfHtml(slice, rowH, data),
-          gens: Array.from(new Set(slice.map((r) => r.gen))),
-          personIds: slice.flatMap((r) => r.segs.filter((s) => s.first).flatMap((s) => [s.id, ...s.peiIds])),
-        });
-      }
-    }
+    // 苏式：纵向吊线骨架 + 行传挂靠，横卷按半页切分
+    sushiFigures(data, settings).forEach((d) => drafts.push(d));
   } else if (style === 'diaoxian') {
     // 吊线图（垂珠长卷）：单幅自定义宽页（与线上一致，图形谱不排封面目录）
     drafts.push(diaoxianFigure(data, settings));

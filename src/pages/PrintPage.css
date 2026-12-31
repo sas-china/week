@@ -423,35 +423,142 @@
   overflow: hidden;
 }
 
-/* ==================== 苏式（复刻 苏式-1 样张）：世代黑签右缘，按世代分段装行 ==================== */
-.zp-sutab {
+/* ============ 苏式（复刻 苏式-1 样张）：纵向吊线骨架 + 行传挂靠 ============ */
+/* 半页视口：右缘世代签轨，内部画布整卷平移裁切 */
+.zp-su2 {
   position: relative;
-  height: 100%;
-  min-height: 0;
   overflow: hidden;
+  box-sizing: border-box;
 }
 
-/* 右缘世代签轨 */
-.zp-su-rail {
+/* 右缘签轨界行 */
+.zp-su2::after {
+  content: '';
   position: absolute;
   top: 0;
-  right: 0;
   bottom: 0;
-  width: 8mm;
-  box-sizing: border-box;
-  border-right: 1px solid rgba(42, 33, 24, 0.55);
+  right: 8mm;
+  width: 1px;
+  background: rgba(42, 33, 24, 0.4);
 }
 
-.zp-su-tag {
+/* 页眉：世代范围（有房支字段时一并显示） */
+.zp-su2-head {
+  position: absolute;
+  top: 2.6mm;
+  right: 9.5mm;
+  font-size: 3.2mm;
+  letter-spacing: 0.22em;
+  color: #4a4237;
+  white-space: nowrap;
+}
+
+/* 整卷画布：按列平移，越界部分被视口裁切 */
+.zp-su2-canvas {
+  position: absolute;
+  top: 0;
+}
+
+/* 吊线：父框底中 → 垂线 → 半程横母线 → 子框顶中 */
+.zp-su2-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+}
+
+.zp-su2-lines path {
+  stroke: #5c5246;
+}
+
+.zp-su2-lines circle {
+  fill: #5c5246;
+  stroke: none;
+}
+
+/* 节点：名讳框居右 → 朱红配偶列 → 竖排行传向左（自右向左读） */
+.zp-su2-node {
+  position: absolute;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: flex-start;
+}
+
+/* 框线名讳：竖排大字，双线框 */
+.zp-su2-box {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1;
+  color: #2a2118;
+  padding: 1.9mm 1.2mm;
+  margin-left: 1.2mm;
+  border: 1px solid rgba(42, 33, 24, 0.85);
+  outline: 1px solid rgba(42, 33, 24, 0.5);
+  outline-offset: 1.2px;
+  background: rgba(255, 252, 244, 0.5);
+}
+
+.zp-su2-box i {
+  font-style: normal;
+  font-weight: 400;
+  letter-spacing: 0.08em;
+  color: #6b6154;
+}
+
+.zp-su2-box b {
+  font-weight: 700;
+}
+
+/* 朱红配偶列 */
+.zp-su2-pei {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.12em;
+  line-height: 1;
+  padding: 1.6mm 0.7mm;
+  color: #a63a2b;
+}
+
+/* 竖排行传：列满向左换列，列距 = line-height */
+.zp-su2-bio {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.06em;
+  text-align: justify;
+  line-break: strict;
+  overflow: hidden;
+  padding: 0.8mm 0;
+  color: #33291d;
+}
+
+.zp-su2-bio .zp-ref {
+  color: #a63a2b;
+}
+
+.zp-su2-bio a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* 世代黑签：右缘签轨内，领一个世代行 */
+.zp-su2-tag {
   position: absolute;
   right: 0.7mm;
   width: 6.4mm;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
+  align-items: center;
 }
 
-.zp-su-tag span {
+.zp-su2-tag span {
   writing-mode: vertical-rl;
   text-orientation: upright;
   letter-spacing: 0.14em;
@@ -459,94 +566,24 @@
   color: #f7f1e1;
   font-size: 3.4mm;
   font-weight: 700;
-  padding: 2.6mm 1.2mm;
+  padding: 2.2mm 1.1mm;
   border: 1px solid rgba(42, 33, 24, 0.85);
-  -webkit-print-color-adjust: exact;
-  print-color-adjust: exact;
 }
 
-.zp-su-tag span i {
-  font-style: normal;
-}
-
-/* 段行：一段一世（或一世续行），条目自右向左流 */
-.zp-su-row {
+/* 分卷衔接标记 */
+.zp-su2-mark {
   position: absolute;
-  left: 0;
-  right: 8mm;
-  height: var(--su-rowH, 90mm);
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: stretch;
+  z-index: 3;
 }
 
-.zp-su-seg {
-  position: relative;
-  overflow: hidden;
-  flex: 0 0 auto;
-  height: 100%;
-  box-sizing: border-box;
-}
-
-.zp-su-entry {
-  position: absolute;
-  top: 0;
-  height: 100%;
-  display: flex;
-  flex-direction: row-reverse;
-  align-items: stretch;
-}
-
-/* 框线名讳：竖排大字，双线框 */
-.zp-su-frame {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  font-size: 6mm;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  line-height: 1;
-  padding: 1.6mm 1.3mm;
-  margin-left: 1.2mm;
-  border: 1px solid rgba(42, 33, 24, 0.8);
-  outline: 1px solid rgba(42, 33, 24, 0.45);
-  outline-offset: 1px;
-  color: #2a2118;
-  background: rgba(255, 252, 244, 0.45);
-}
-
-/* 朱红配偶列 */
-.zp-su-pei {
-  flex: 0 0 auto;
-  align-self: flex-start;
-  writing-mode: vertical-rl;
-  text-orientation: mixed;
-  font-size: 3.1mm;
-  letter-spacing: 0.1em;
-  line-height: 1;
-  padding: 1.6mm 0.9mm;
-  color: #a63a2b;
-}
-
-/* 竖排行传：列满向左换列，列距 = --su-colG */
-.zp-su-bio {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
-  writing-mode: vertical-rl;
-  font-size: 2.91mm;
-  line-height: var(--su-colG, 5.56mm);
-  letter-spacing: 0.06em;
-  text-align: justify;
-  line-break: strict;
-  padding: 1.6mm 1.4mm;
-  color: #33291d;
-  box-sizing: border-box;
-}
-
-.zp-su-bio .zp-ref {
-  color: #a63a2b;
+.zp-su2-mark span {
+  display: inline-block;
+  font-size: 2.8mm;
+  letter-spacing: 0.3em;
+  color: #6b6154;
+  border: 1px solid rgba(92, 82, 70, 0.5);
+  padding: 0.8mm 2mm;
+  background: rgba(255, 252, 244, 0.7);
 }
 
 
@@ -1274,7 +1311,7 @@ a.zp-toc-person {
 }
 
 .zp-dxv-tag span,
-.zp-su-tag span,
+.zp-su2-tag span,
 .zp-dj-tag span,
 .zp-sx-tag {
   -webkit-print-color-adjust: exact;
