@@ -216,15 +216,15 @@ export default function PrintPage() {
 
           {settings.style === 'diaoxian' && (
             <div className="print-control-group">
-              <span className="print-control-label">长卷幅宽</span>
+              <span className="print-control-label">长卷高度</span>
               <div className="print-pill-row">
-                {([[420, '窄幅'], [600, '标准幅'], [800, '宽幅']] as Array<[number, string]>).map(([v, label]) => (
+                {([[420, '短卷'], [600, '标准'], [800, '长卷']] as Array<[number, string]>).map(([v, label]) => (
                   <button
                     key={v}
                     type="button"
                     className={`print-pill ${Math.round(settings.dxWidth || 600) === v ? 'active' : ''}`}
                     onClick={() => patch({ dxWidth: v })}
-                    title={`${v}mm 幅宽`}
+                    title={`卷高 ${v}mm 起，谱系超出自动加高`}
                   >
                     {label}
                   </button>
@@ -319,7 +319,7 @@ export default function PrintPage() {
             {Math.round(s * 100)}%
           </button>
         ))}
-        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm{settings.style === 'diaoxian' ? ` · 长卷按幅宽输出` : ''}），可在打印对话框选「另存为 PDF」</span>
+        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm{settings.style === 'diaoxian' ? ' · 长卷卷高随谱系自适应加高' : ''}），可在打印对话框选「另存为 PDF」</span>
       </div>
 
       {/* 屏幕预览区 */}

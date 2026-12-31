@@ -6,9 +6,9 @@
 //   - 配偶以婚次标注「元配 / 继配 / 配」，女儿可开关
 //   - 行传为「起首 + 履历 + 生卒 + 籍贯」的顺叙文本，纯函数，不改动原档案
 
-import type { FamilyProject, Gender, Person, FamilyMeta } from '../types';
+import type { FamilyProject, Gender, Person, FamilyMeta, LunarDate } from '../types';
 import { getAdoptiveFathers } from '../types';
-import { getFullName } from './index';
+import { getFullName, solarToLunar } from './index';
 import { compareSiblings } from './siblingOrder';
 
 const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
@@ -20,6 +20,44 @@ function chineseNum(num: number): string {
   if (num < 20) return `十${num === 10 ? '' : CN_DIGITS[num - 10]}`;
   if (num < 100) return `${CN_DIGITS[Math.floor(num / 10)]}十${num % 10 ? CN_DIGITS[num % 10] : ''}`;
   return String(num);
+}
+
+/** 年份逐位转汉字（1963 → 一九六三） */
+function cnYearText(year: number): string {
+  return String(year).split('').map((d) => CN_DIGITS[Number(d)] ?? d).join('');
+}
+
+// 农历月/日传统叫法（谱面用）
+const LN_MONTHS = ['', '正', '二', '三', '四', '五', '六', '七', '八', '九', '十', '冬', '腊'];
+const LN_DAYS = [
+  '', '初一', '初二', '初三', '初四', '初五', '初六', '初七', '初八', '初九', '初十',
+  '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十',
+  '廿一', '廿二', '廿三', '廿四', '廿五', '廿六', '廿七', '廿八', '廿九', '三十',
+];
+
+function lunarDateText(l: LunarDate): string {
+  const m = `${l.isLeap ? '闰' : ''}${LN_MONTHS[l.month] || l.month}月`;
+  const d = LN_DAYS[l.day] || String(l.day);
+  return `${cnYearText(l.year)}年${m}${d}`;
+}
+
+/** 谱面日期统一取农历：优先档案中已录入的农历，其次由公历换算；仅知年份时只书年 */
+function datePartOf(person: Person, kind: 'birth' | 'death'): string {
+  const lunar = kind === 'birth' ? person.birthDateLunar : person.deathDateLunar;
+  const solar = kind === 'birth' ? person.birthDateSolar : person.deathDateSolar;
+  if (lunar && lunar.year) return lunarDateText(lunar);
+  if (solar) {
+    // 仅年份（无月日）时不做换算，避免默认成正月初一
+    if (/^\d{4}$/.test(solar.trim()) || !/-\d{1,2}/.test(solar.trim())) {
+      const y = yearOf(solar);
+      return y ? `${cnYearText(Number(y))}年` : '';
+    }
+    const conv = solarToLunar(solar);
+    if (conv) return lunarDateText(conv);
+    const y = yearOf(solar);
+    return y ? `${cnYearText(Number(y))}年` : '';
+  }
+  return '';
 }
 
 export interface PrintOptions {
@@ -165,11 +203,12 @@ function buildBio(
   const bio = normText(person.bio);
   if (bio) parts.push(endSentence(bio));
 
-  const born = yearOf(person.birthDateSolar);
-  const died = yearOf(person.deathDateSolar);
-  if (born && died) parts.push(`生于${born}年，卒于${died}年。`);
-  else if (born) parts.push(`生于${born}年。`);
-  else if (died) parts.push(`卒于${died}年。`);
+  // 谱面生卒统一用农历（一九六三年正月初八）
+  const born = datePartOf(person, 'birth');
+  const died = datePartOf(person, 'death');
+  if (born && died) parts.push(`生于${born}，卒于${died}。`);
+  else if (born) parts.push(`生于${born}。`);
+  else if (died) parts.push(`卒于${died}。`);
 
   const place = person.birthPlace || person.residencePlace || '';
   if (place) parts.push(endSentence(`${place}人`));

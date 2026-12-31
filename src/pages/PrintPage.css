@@ -392,6 +392,37 @@
   border-bottom: 1px solid #8a7a64;
 }
 
+/* 带右缘黑底白字世代签 */
+.zp-gen-edge {
+  position: absolute;
+  right: -5mm;
+  top: 0;
+  bottom: 0;
+  width: 5mm;
+  background: #2f3a2f;
+  color: #fcf9f2;
+  font-size: 8pt;
+  letter-spacing: 0.12em;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #f8f4ea;
+  box-sizing: border-box;
+}
+
+/* 带内条目自右向左横排（不换行、不堆叠） */
+.zp-band-cols {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+  align-items: stretch;
+  overflow: hidden;
+}
+
 /* ==================== 苏式表栏（复刻 zupu 线上样张） ==================== */
 .zp-sutab {
   display: flex;
@@ -624,15 +655,14 @@
   max-width: 50mm;
 }
 
-/* ==================== 牒记：一人一栏，栏顶大字领起，行传竖排多列 ==================== */
+/* ==================== 牒记：一人一竖栏，名讳领起、行传相续，无栏线无界行 ==================== */
 .zp-diejii {
   display: flex;
   flex-direction: row-reverse;
   justify-content: flex-start;
   align-items: stretch;
+  gap: 5mm;
   height: 100%;
-  border-top: 1px solid #8a7a64;
-  border-bottom: 1px solid #8a7a64;
 }
 
 .zp-diejii-col {
@@ -641,27 +671,25 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  border-right: 1px solid #8a7a64;
   height: 100%;
   min-width: 0;
   container-type: inline-size;
 }
 
 .zp-diejii-col-spouse {
-  border-right: 1px dashed #c8bca6;
+  opacity: 0.92;
 }
 
 .zp-diejii-head {
   flex: none;
-  height: 14mm;
+  height: 13mm;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
   gap: 0.5mm;
-  padding: 1mm 0;
+  padding: 1mm 0 1.6mm;
   box-sizing: border-box;
-  border-bottom: 1px solid #d6cbb6;
   overflow: hidden;
 }
 
@@ -693,9 +721,9 @@
   max-width: none;
   height: auto;
   font-size: 6.5pt;
-  line-height: 4.8mm;
+  line-height: 5.2mm;
   border-right: none;
-  background-image: repeating-linear-gradient(to left, transparent 0 4.65mm, #e3dac8 4.65mm 4.8mm);
+  background-image: none;
 }
 
 .zp-diejii .zp-bio-col-spouse {
