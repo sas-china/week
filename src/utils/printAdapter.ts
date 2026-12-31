@@ -424,7 +424,7 @@ export function buildPrintData(project: FamilyProject, options: PrintOptions): P
 
 /** 书页设置：不写入家谱档案，仅保存在本机浏览器 */
 export interface PrintBookSettings {
-  style: 'oushi' | 'sushi' | 'diejii' | 'xiandai' | 'diaoxian' | 'shixi';
+  style: 'oushi' | 'sushi' | 'diejii' | 'xiandai' | 'diaoxian';
   paper: 'a4' | 'd16k' | 'z16k';
   printMode: 'tongzi' | 'duplex';
   /** 吊线图长卷幅宽（mm，297 起步） */
@@ -478,12 +478,15 @@ export function loadPrintSettings(meta?: Partial<FamilyMeta>): PrintBookSettings
     const raw = localStorage.getItem(PRINT_SETTINGS_KEY);
     if (!raw) return base;
     const saved = JSON.parse(raw) as Partial<PrintBookSettings>;
-    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'diejii', 'xiandai', 'diaoxian', 'shixi'];
+    // 「世系图」版式已并入苏式（同为纵向吊线骨架），老存档自动迁移
+    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'diejii', 'xiandai', 'diaoxian'];
+    const rawStyle = saved.style as string | undefined;
+    const savedStyle = rawStyle === 'shixi' ? ('sushi' as const) : rawStyle as PrintBookSettings['style'] | undefined;
     return {
       ...base,
       ...saved,
       // 旧版本保存的图谱类版式已下线，回落到默认版式
-      style: saved.style && validStyles.includes(saved.style) ? saved.style : base.style,
+      style: savedStyle && validStyles.includes(savedStyle) ? savedStyle : base.style,
       book: { ...base.book, ...saved.book },
     };
   } catch {
