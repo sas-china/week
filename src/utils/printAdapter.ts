@@ -385,9 +385,11 @@ export function buildPrintData(project: FamilyProject, options: PrintOptions): P
 
 /** 书页设置：不写入家谱档案，仅保存在本机浏览器 */
 export interface PrintBookSettings {
-  style: 'oushi' | 'sushi' | 'diejii' | 'xiandai';
+  style: 'oushi' | 'sushi' | 'diejii' | 'xiandai' | 'diaoxian' | 'shixi';
   paper: 'a4' | 'd16k' | 'z16k';
   printMode: 'tongzi' | 'duplex';
+  /** 吊线图长卷幅宽（mm，297 起步） */
+  dxWidth: number;
   showCover: boolean;
   showToc: boolean;
   startGen: number;
@@ -410,6 +412,7 @@ export function defaultPrintSettings(meta?: Partial<FamilyMeta>): PrintBookSetti
     style: 'oushi',
     paper: 'a4',
     printMode: 'tongzi',
+    dxWidth: 600,
     showCover: true,
     showToc: true,
     startGen: 1,
@@ -436,7 +439,7 @@ export function loadPrintSettings(meta?: Partial<FamilyMeta>): PrintBookSettings
     const raw = localStorage.getItem(PRINT_SETTINGS_KEY);
     if (!raw) return base;
     const saved = JSON.parse(raw) as Partial<PrintBookSettings>;
-    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'diejii', 'xiandai'];
+    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'diejii', 'xiandai', 'diaoxian', 'shixi'];
     return {
       ...base,
       ...saved,

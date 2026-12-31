@@ -76,7 +76,11 @@ export default function PrintPage() {
   , [sheets, settings]);
 
   const size = sheetSize(settings);
-  const sheetPxW = (size.w / 25.4) * 96;
+  // 图式（吊线长卷）纸张随内容自适应：预览按每张纸实际尺寸计算
+  const sheetDims = sheets.map((s) => s.size || size);
+  const maxSheetW = Math.max(size.w, ...sheetDims.map((d) => d.w));
+  const totalSheetH = sheetDims.reduce((acc, d) => acc + d.h, 0);
+  const sheetPxW = (maxSheetW / 25.4) * 96;
 
   // 适应预览区宽度
   useEffect(() => {
@@ -210,6 +214,25 @@ export default function PrintPage() {
             </div>
           </div>
 
+          {settings.style === 'diaoxian' && (
+            <div className="print-control-group">
+              <span className="print-control-label">长卷幅宽</span>
+              <div className="print-pill-row">
+                {([[420, '窄幅'], [600, '标准幅'], [800, '宽幅']] as Array<[number, string]>).map(([v, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`print-pill ${Math.round(settings.dxWidth || 600) === v ? 'active' : ''}`}
+                    onClick={() => patch({ dxWidth: v })}
+                    title={`${v}mm 幅宽`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="print-control-group">
             <span className="print-control-label">代数范围</span>
             <div className="print-select-row">
@@ -296,7 +319,7 @@ export default function PrintPage() {
             {Math.round(s * 100)}%
           </button>
         ))}
-        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm），可在打印对话框选「另存为 PDF」</span>
+        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm{settings.style === 'diaoxian' ? ` · 长卷按幅宽输出` : ''}），可在打印对话框选「另存为 PDF」</span>
       </div>
 
       {/* 屏幕预览区 */}
@@ -306,7 +329,7 @@ export default function PrintPage() {
           style={{
             transform: `scale(${effectiveScale})`,
             width: `${sheetPxW}px`,
-            height: `${sheets.length * (size.h / 25.4) * 96 * effectiveScale + 32}px`,
+            height: `${totalSheetH * (96 / 25.4) * effectiveScale + 32}px`,
           }}
         >
           {printDocument}
