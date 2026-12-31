@@ -692,6 +692,14 @@
   align-items: stretch;
   height: 100%;
   overflow: hidden;
+  box-sizing: border-box;
+  /* 复刻 牒记-1 样张：正文区一圈外框（格子） */
+  border: 1px solid rgba(42, 33, 24, 0.55);
+}
+
+/* 栏间竖向分隔线：相邻栏之间贯穿全高（黑签栏同样在格内） */
+.zp-dj-flow > * + * {
+  border-left: 1px solid rgba(42, 33, 24, 0.38);
 }
 
 /* 行内世代签：黑底白字竖排窄栏 */
@@ -701,6 +709,7 @@
   justify-content: center;
   align-items: flex-start;
   padding-top: 1mm;
+  box-sizing: border-box;
 }
 
 .zp-dj-tag span {
