@@ -727,26 +727,32 @@
   padding-bottom: 2.5mm;
 }
 
-/* 行内世代签：黑底白字竖排窄栏，挂在横格线下方 */
+/* 行内世代签：黑底白字竖排，挂在横格线下方；
+   独立双线框格（与名讳框同款），字在框内按字居中 */
 .zp-dj-tag {
   flex: 0 0 9mm;
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding-top: calc(var(--dj-headH, 30mm) + 1.2mm);
+  padding: calc(var(--dj-headH, 30mm) + 1.2mm) 0.8mm 0;
   box-sizing: border-box;
 }
 
 .zp-dj-tag span {
   writing-mode: vertical-rl;
   text-orientation: upright;
-  letter-spacing: 0.14em;
+  text-align: center;
+  height: 25mm;
   background: #1d1812;
   color: #f7f1e1;
-  font-size: 3.4mm;
+  font-size: 4.2mm;
   font-weight: 700;
-  padding: 2.6mm 1.3mm;
+  letter-spacing: 0.14em;
+  padding: 1.2mm 1.3mm;
   border: 1px solid rgba(42, 33, 24, 0.85);
+  outline: 1px solid rgba(42, 33, 24, 0.5);
+  outline-offset: 1px;
+  box-sizing: border-box;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
