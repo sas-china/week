@@ -424,7 +424,7 @@ export function buildPrintData(project: FamilyProject, options: PrintOptions): P
 
 /** 书页设置：不写入家谱档案，仅保存在本机浏览器 */
 export interface PrintBookSettings {
-  style: 'oushi' | 'sushi' | 'diejii' | 'xiandai' | 'diaoxian';
+  style: 'oushi' | 'sushi' | 'pagoda' | 'diejii' | 'xiandai';
   paper: 'a4' | 'd16k' | 'z16k';
   printMode: 'tongzi' | 'duplex';
   /** 吊线图长卷幅宽（mm，297 起步） */
@@ -478,10 +478,10 @@ export function loadPrintSettings(meta?: Partial<FamilyMeta>): PrintBookSettings
     const raw = localStorage.getItem(PRINT_SETTINGS_KEY);
     if (!raw) return base;
     const saved = JSON.parse(raw) as Partial<PrintBookSettings>;
-    // 「世系图」版式已并入苏式（同为纵向吊线骨架），老存档自动迁移
-    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'diejii', 'xiandai', 'diaoxian'];
+    // 与族谱排版的五种 PDF 版式对齐；旧版式（吊线图/世系图）已下线，自动迁移到苏式
+    const validStyles: PrintBookSettings['style'][] = ['oushi', 'sushi', 'pagoda', 'diejii', 'xiandai'];
     const rawStyle = saved.style as string | undefined;
-    const savedStyle = rawStyle === 'shixi' ? ('sushi' as const) : rawStyle as PrintBookSettings['style'] | undefined;
+    const savedStyle = rawStyle === 'diaoxian' || rawStyle === 'shixi' ? ('sushi' as const) : rawStyle as PrintBookSettings['style'] | undefined;
     return {
       ...base,
       ...saved,

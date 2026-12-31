@@ -27,7 +27,6 @@ export default function PrintPage() {
   const [previewScale, setPreviewScale] = useState<number>(0.5);
   const [fittedScale, setFittedScale] = useState<number>(0.5);
   const [fitWidth, setFitWidth] = useState(true);
-  const [bookPanelOpen, setBookPanelOpen] = useState(false);
   const [printing, setPrinting] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
@@ -42,8 +41,6 @@ export default function PrintPage() {
 
   const patch = (partial: Partial<PrintBookSettings>) =>
     setSettings((prev) => ({ ...prev, ...partial }));
-  const patchBook = (partial: Partial<PrintBookSettings['book']>) =>
-    setSettings((prev) => ({ ...prev, book: { ...prev.book, ...partial } }));
 
   // 全量数据用于推导可选代数上限
   const fullData = useMemo(() => {
@@ -76,11 +73,8 @@ export default function PrintPage() {
   , [sheets, settings]);
 
   const size = sheetSize(settings);
-  // 图式（吊线长卷）纸张随内容自适应：预览按每张纸实际尺寸计算
-  const sheetDims = sheets.map((s) => s.size || size);
-  const maxSheetW = Math.max(size.w, ...sheetDims.map((d) => d.w));
-  const totalSheetH = sheetDims.reduce((acc, d) => acc + d.h, 0);
-  const sheetPxW = (maxSheetW / 25.4) * 96;
+  const sheetPxW = (size.w / 25.4) * 96;
+  const totalSheetH = size.h * sheets.length;
 
   // 适应预览区宽度
   useEffect(() => {
@@ -155,9 +149,7 @@ export default function PrintPage() {
             </p>
           </div>
           <div className="print-toolbar-actions">
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setBookPanelOpen((v) => !v)}>
-              {bookPanelOpen ? '收起书籍信息' : '书籍信息 / 序'}
-            </button>
+            <span className="print-meta">谱名 / 卷次 / 堂号 / 谱序在「设置 → 族谱书册信息」中填写</span>
             <button type="button" className="btn btn-primary btn-sm" onClick={handlePrint}>
               🖨️ 打印 / 另存为 PDF
             </button>
@@ -214,25 +206,6 @@ export default function PrintPage() {
             </div>
           </div>
 
-          {settings.style === 'diaoxian' && (
-            <div className="print-control-group">
-              <span className="print-control-label">长卷高度</span>
-              <div className="print-pill-row">
-                {([[420, '短卷'], [600, '标准'], [800, '长卷']] as Array<[number, string]>).map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`print-pill ${Math.round(settings.dxWidth || 600) === v ? 'active' : ''}`}
-                    onClick={() => patch({ dxWidth: v })}
-                    title={`卷高 ${v}mm 起，谱系超出自动加高`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="print-control-group">
             <span className="print-control-label">代数范围</span>
             <div className="print-select-row">
@@ -280,23 +253,6 @@ export default function PrintPage() {
             </label>
           </div>
         </div>
-
-        {bookPanelOpen && (
-          <div className="print-book-panel">
-            <div className="print-book-fields">
-              <label><span>书名</span><input value={settings.book.pu} onChange={(e) => patchBook({ pu: e.target.value })} placeholder={`${project.meta.surname}氏宗谱`} /></label>
-              <label><span>卷次</span><input value={settings.book.juan} onChange={(e) => patchBook({ juan: e.target.value })} placeholder="卷一" /></label>
-              <label><span>房号</span><input value={settings.book.fang} onChange={(e) => patchBook({ fang: e.target.value })} placeholder="如：文渊公房" /></label>
-              <label><span>堂号</span><input value={settings.book.tang} onChange={(e) => patchBook({ tang: e.target.value })} placeholder="如：敦本堂" /></label>
-              <label><span>修谱年</span><input value={settings.book.year} onChange={(e) => patchBook({ year: e.target.value })} placeholder="2026" /></label>
-              <label><span>编者</span><input value={settings.book.author} onChange={(e) => patchBook({ author: e.target.value })} placeholder="署名" /></label>
-            </div>
-            <label className="print-preface-field">
-              <span>谱序（印在目录页右半，留空则显示成书说明）</span>
-              <textarea value={settings.preface} onChange={(e) => patch({ preface: e.target.value })} rows={3} placeholder="输入谱序正文…" />
-            </label>
-          </div>
-        )}
       </div>
 
       {/* 预览缩放条 */}
@@ -319,7 +275,7 @@ export default function PrintPage() {
             {Math.round(s * 100)}%
           </button>
         ))}
-        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm{settings.style === 'diaoxian' ? ' · 长卷卷高随谱系自适应加高' : ''}），可在打印对话框选「另存为 PDF」</span>
+        <span className="print-preview-hint">打印时自动按纸型原尺寸输出（{size.w} × {size.h} mm），可在打印对话框选「另存为 PDF」</span>
       </div>
 
       {/* 屏幕预览区 */}

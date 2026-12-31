@@ -24,6 +24,7 @@ import { useMediaCleanupStore } from '../store/mediaCleanupStore';
 import { subscribeSettings } from '../utils/appSettings';
 import { createAnonymizedExport, sha256 } from '../utils';
 import { verifyArchiveRecoveryCode } from '../utils/serverViewer';
+import { loadPrintSettings, savePrintSettings, type PrintBookSettings } from '../utils/printAdapter';
 import RecoveryPrintPortal from '../components/RecoveryPrintPortal';
 import './SettingsPage.css';
 
@@ -64,6 +65,20 @@ export default function SettingsPage() {
     setActiveTabState(tab);
   };
   const [familyName, setFamilyName] = useState(project?.meta.familyName || '');
+
+  // 族谱书册信息（谱名/卷次/堂号/房号/修谱年/编者/谱序）：供古籍排版书册使用，即改即存
+  const [bookInfo, setBookInfo] = useState<PrintBookSettings>(() => loadPrintSettings(project?.meta));
+  const patchBookInfo = (patch: Partial<PrintBookSettings['book']> & Partial<Pick<PrintBookSettings, 'preface'>>) => {
+    setBookInfo((prev) => {
+      const next: PrintBookSettings = {
+        ...prev,
+        preface: patch.preface !== undefined ? patch.preface : prev.preface,
+        book: patch.preface !== undefined ? prev.book : { ...prev.book, ...patch },
+      };
+      savePrintSettings(next);
+      return next;
+    });
+  };
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPasswordSection, setShowPasswordSection] = useState(false);
@@ -798,6 +813,44 @@ export default function SettingsPage() {
                         保存名称
                       </button>
                     )}
+                  </div>
+                </div>
+
+                {/* 族谱书册信息（古籍排版用） */}
+                <div className="settings-subgroup" style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px dashed var(--color-border-light)' }}>
+                  <label className="form-label" style={{ marginBottom: '4px' }}>族谱书册信息</label>
+                  <span className="toggle-setting-desc" style={{ display: 'block', marginBottom: '14px' }}>
+                    书名、卷次、堂号等信息用于「家谱导出 → 古籍排版」的书脊、版心与封面；在此填写后，古籍排版页自动套用。
+                  </span>
+                  <div className="settings-book-grid">
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-pu">书名（谱名）</label>
+                      <input id="book-pu" type="text" className="form-input" value={bookInfo.book.pu} placeholder={`${project?.meta.surname || ''}氏宗谱`} onChange={(e) => patchBookInfo({ pu: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-juan">卷次</label>
+                      <input id="book-juan" type="text" className="form-input" value={bookInfo.book.juan} placeholder="卷一" onChange={(e) => patchBookInfo({ juan: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-fang">房号</label>
+                      <input id="book-fang" type="text" className="form-input" value={bookInfo.book.fang} placeholder="如：文渊公房" onChange={(e) => patchBookInfo({ fang: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-tang">堂号</label>
+                      <input id="book-tang" type="text" className="form-input" value={bookInfo.book.tang} placeholder="如：敦本堂" onChange={(e) => patchBookInfo({ tang: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-year">修谱年</label>
+                      <input id="book-year" type="text" className="form-input" value={bookInfo.book.year} placeholder="2026" onChange={(e) => patchBookInfo({ year: e.target.value })} />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="book-author">编者</label>
+                      <input id="book-author" type="text" className="form-input" value={bookInfo.book.author} placeholder="署名" onChange={(e) => patchBookInfo({ author: e.target.value })} />
+                    </div>
+                  </div>
+                  <div className="form-group" style={{ marginTop: '12px' }}>
+                    <label className="form-label" htmlFor="book-preface">谱序（印在古籍排版目录页右半，留空则显示成书说明）</label>
+                    <textarea id="book-preface" className="form-input" rows={3} value={bookInfo.preface} placeholder="输入谱序正文…" onChange={(e) => patchBookInfo({ preface: e.target.value })} />
                   </div>
                 </div>
 
