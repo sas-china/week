@@ -15,11 +15,11 @@ export const PAPER_SPECS: Record<PrintBookSettings['paper'], { label: string; w:
 
 export const PRINT_STYLE_INFO: Record<PrintBookSettings['style'], { label: string; desc: string }> = {
   oushi: { label: '欧式', desc: '一世一横格，世代黑签领带，谱名大字配竖排行传自右向左装带' },
-  sushi: { label: '苏式', desc: '表栏排版：世代黑签占栏领起，一人一栏界行分明，行传跨栏续排（复刻线上样张）' },
-  diejii: { label: '牒记', desc: '一人一竖栏：栏顶名讳、行传相续，无栏线无界行，配偶随列' },
+  sushi: { label: '苏式', desc: '世代黑签列于右缘，按世代分段：框线名讳大字、朱红配偶列、竖排行传多列' },
+  diejii: { label: '牒记', desc: '按世排列：行内世代黑签领起，一人一栏框线名讳配竖排行传，配偶随列' },
   xiandai: { label: '现代', desc: '横排表格：关系／姓名／行传，按行高装页，简明易读' },
-  diaoxian: { label: '吊线图', desc: '垂珠长卷：珠式人名竖排，父子以墨线吊连、世代分栏，卷高随谱系自适应（复刻线上样张）' },
-  shixi: { label: '世系图', desc: '竖排名·五世一图：圆珠领起、竖排名讳，承上接下连图（复刻线上样张）' },
+  diaoxian: { label: '吊线图', desc: '纵向吊线：始祖居上世代向下，双线框名讳、配偶珠垂挂，世代黑签列右缘' },
+  shixi: { label: '世系图', desc: '竖排名·五世一图：圆珠领起、竖排名讳，承上接下连图' },
 };
 
 export const PRINT_MODE_INFO: Record<PrintBookSettings['printMode'], { label: string; desc: string }> = {
@@ -288,133 +288,134 @@ function oushiBandHtml(gen: number, ids: string[], data: PrintData): string {
   </div>`;
 }
 
-/** ===== 苏式表栏：复刻 zupu 线上样张（世代黑签 + 一人一栏 + 竖排行传 + 跨栏续排） =====
- * 布局参数按样张 --u=1 时的 px 值换算为 mm（1mm ≈ 3.7795px） */
-const SUTAB = {
-  bioLH: 5.56, // 行传列距 mm（样张 --bio-lh 21px）
-  bioFS: 2.91, // 行传字号 mm（样张 --bio-fs 11px）
-  headH: 27.5, // 栏头（谱名区）高 mm（样张 --headH 104px）
-  nameFS: 6.35, // 谱名字号 mm（24px）
-  peiNameFS: 4.2, // 配偶谱名字号 mm（16px）
-  tagCols: 2, // 世代签占栏数（样张 tagcol flex-basis = colG×2）
-  bioPadB: 2.1, // 行传列向留白 mm（--padB 8px）
+/** ===== 苏式（复刻 苏式-1 样张）：世代黑签列于右缘，按世代分段装行 =====
+ * 一段一世：段内一人一条（框线名讳大字 + 朱红配偶列 + 竖排行传多列）自右向左流，
+ * 行传装满整行再换行续排；每半页 3 行，世代签标在该世代段首行右缘。 */
+const SU = {
+  bioLH: 5.56,   // 行传列距 mm
+  bioFS: 2.91,   // 行传字号 mm
+  nameW: 9,      // 名讳框宽 mm
+  peiW: 4.8,     // 配偶列宽 mm
+  railW: 8,      // 右缘世代签轨宽 mm
+  rowsPerHalf: 3, // 每半页段行数
 };
 
-interface SutabItem {
-  /** 世代签（占据 tagCols 栏） */
-  tag?: number;
-  id?: string;
-  /** 行传已排过的列数（跨栏续排偏移） */
-  s?: number;
-  /** 本半页占用的栏数 */
-  span?: number;
-  /** 行传总栏数 */
-  k?: number;
+interface SuSeg {
+  id: string;
+  /** 行传已排过的列数（跨行续排偏移） */
+  s: number;
+  /** 本行占用的列数 */
+  span: number;
+  /** 行传总列数 */
+  k: number;
+  /** 段首（带名讳框与配偶列） */
+  first: boolean;
+  peiIds: string[];
 }
 
-interface SutabHalf {
-  items: SutabItem[];
-  gens: number[];
-  personIds: string[];
+interface SuRow {
+  /** 段首行标记的世代（续行为 null） */
+  tagGen: number | null;
+  /** 本行实际世代（用于书眉范围） */
+  gen: number;
+  segs: SuSeg[];
 }
 
-/** 半页表栏的可用内容区（与 PrintPage.css 的 .zp-half/.zp-head/.zp-body 边距对齐） */
-function sutabContent(settings: PrintBookSettings): { w: number; h: number } {
+function suLayout(data: PrintData, settings: PrintBookSettings): { rows: SuRow[]; rowH: number; colG: number; colN: number } {
   const size = sheetSize(settings);
   const isTongzi = settings.printMode === 'tongzi';
-  // 半页宽 - zp-half 左右 padding 4mm×2 - zp-body padding-right 5mm
-  const w = size.w / 2 - (isTongzi ? 9 : 10) - 8 - 5;
-  // 页高 - zp-half 上下 padding 5+4mm - 书眉区约 8mm - 栏头高
-  const h = size.h - 5 - 4 - 8 - SUTAB.headH;
-  return { w, h };
-}
-
-/** 每人行传所需栏数：照样张 zt()——字符数×字号/栏高，向上取偶，最少 2 栏 */
-function sutabColsOf(id: string, data: PrintData, bioH: number): number {
-  const p = data.people[id];
-  if (!p) return 2;
-  // 引用占位符按「（见X页）」约 4 字计
-  const raw = bioHtml(p, data, !p.isSpouse).replace(/@@ZPREF\([^)]+\)@@/g, '@@@@');
-  const chars = raw.replace(/<[^>]*>/g, '').length || 4;
-  const k = Math.max(2, Math.ceil((chars * SUTAB.bioFS) / bioH - 0.05));
-  return k % 2 ? k + 1 : k;
-}
-
-/** 表栏分页（照样张 pt()）：世代签占 2 栏领起，一人一栏，放不下时行传跨半页续排 */
-function sutabPack(
-  entries: string[],
-  data: PrintData,
-  settings: PrintBookSettings
-): { halves: SutabHalf[]; colG: number } {
-  const { w: contentW, h: bioH } = sutabContent(settings);
-  const N = Math.max(4, 2 * Math.floor(contentW / 2 / SUTAB.bioLH));
-  const colG = contentW / N;
-  const E = N;
-  const halves: SutabHalf[] = [];
-  let cur: SutabItem[] = [];
+  // 半页宽 - zp-half 左右 padding - zp-body padding-right - 右缘签轨
+  const contentW = size.w / 2 - (isTongzi ? 9 : 10) - 8 - 5 - SU.railW;
+  const contentH = size.h - 5 - 4 - 8;
+  const rowH = contentH / SU.rowsPerHalf;
+  const colN = Math.max(8, Math.floor(contentW / SU.bioLH));
+  const colG = contentW / colN;
+  // 每列可容字数：列高减上下留白
+  const cpc = Math.max(6, Math.floor((rowH - 5) / (SU.bioFS * 1.1)));
+  const nameUnits = Math.ceil(SU.nameW / SU.bioLH);
+  const rows: SuRow[] = [];
+  let cur: SuRow | null = null;
+  let curGen = -1;
   let used = 0;
-  let lastGen = -1;
-  let gens: number[] = [];
-  let personIds: string[] = [];
-  const flush = () => {
-    if (!cur.length) return;
-    halves.push({ items: cur, gens, personIds });
-    cur = [];
+  const newRow = (gen: number, tag: boolean) => {
+    cur = { tagGen: tag ? gen : null, gen, segs: [] };
+    rows.push(cur);
     used = 0;
-    gens = [];
-    personIds = [];
   };
-  for (const id of entries) {
-    const p = data.people[id];
-    if (!p) continue;
-    if (p.gen !== lastGen) {
-      // 换代：剩余空间放不下世代签（2 栏）则先收页，新页以世代签领起
-      if (used + SUTAB.tagCols > E) flush();
-      cur.push({ tag: p.gen });
-      used += SUTAB.tagCols;
-      lastGen = p.gen;
-      gens.push(p.gen);
-    }
-    const k = sutabColsOf(id, data, bioH);
-    personIds.push(id);
+  // 按世递增排列（与 苏式-1 样张一致：一世至五世顺序推进），世内保持档案顺序
+  for (let g = data.minGen; g <= data.maxGen; g++) {
+    const ids = (data.gens.get(g) || []).filter((id) => {
+      const p = data.people[id];
+      return p && !p.isSpouse;
+    });
+    ids.forEach((id) => {
+      const p = data.people[id];
+      if (p.gen !== curGen) {
+        newRow(p.gen, true);
+        curGen = p.gen;
+      }
+    const peiIds = p.pei.filter((sid) => data.people[sid]?.isSpouse);
+    const k = Math.max(1, Math.ceil(bioCharCount(p, data, true) / cpc));
+    const headUnits = nameUnits + peiIds.length;
     let c = 0;
     while (c < k) {
-      const rest = E - used;
-      if (rest <= 0) {
-        flush();
+      const row = cur as SuRow;
+      const rest = colN - used;
+      const headNow = c === 0 ? headUnits : 0;
+      if (rest < headNow + 1) {
+        if (c === 0 && headNow + 1 > colN) {
+          // 极端：名讳+配偶占满整行仍不够，允许首行溢出裁切
+          const span = Math.max(1, colN - headNow);
+          row.segs.push({ id, s: c, span: Math.min(k - c, span), k, first: true, peiIds });
+          c += span;
+          used = colN;
+          if (c < k) newRow(curGen, false);
+          continue;
+        }
+        newRow(curGen, false);
         continue;
       }
-      const d = Math.min(k - c, rest);
-      cur.push({ id, s: c, span: d, k });
-      c += d;
-      used += d;
-      if (c < k) flush();
+      const span = Math.min(k - c, rest - headNow);
+      row.segs.push({ id, s: c, span, k, first: c === 0, peiIds: c === 0 ? peiIds : [] });
+      c += span;
+      used += span + headNow;
+      if (c < k) newRow(curGen, false);
     }
+    });
   }
-  flush();
-  return { halves, colG };
+  return { rows, rowH, colG, colN };
 }
 
-/** 半页表栏 HTML：世代签 + 各人栏（传统右起，DOM 顺序即右→左阅读序） */
-function sutabHalfHtml(half: SutabHalf, colG: number, data: PrintData): string {
-  const items = half.items
-    .map((it) => {
-      if (it.tag != null) {
-        return `<div class="zp-tagcol"><div class="zp-tagbox"><span><i>${esc(shortGenLabel(it.tag))}</i></span></div></div>`;
-      }
-      const p = data.people[it.id!];
-      if (!p) return '';
-      const w = (it.k! * colG).toFixed(2);
-      const left = (-it.s! * colG).toFixed(2);
-      const segW = (it.span! * colG).toFixed(2);
-      const head =
-        it.s === 0
-          ? `<div class="zp-phead">${p.label ? `<div class="zp-plabel">${esc(p.label)}</div>` : ''}<div class="zp-pname">${esc(p.name)}</div></div>`
-          : '';
-      return `<div class="zp-pseg" style="width:${segW}mm"><div class="zp-person${p.isSpouse ? ' is-pei' : ''}" style="width:${w}mm;left:${left}mm">${head}<div class="zp-pbio" style="width:${w}mm"><div class="zp-pbio-in">${bioHtml(p, data, !p.isSpouse)}</div></div></div></div>`;
-    })
-    .join('');
-  return `<div class="zp-sutab" style="--sutab-colG:${colG.toFixed(2)}mm">${items}</div>`;
+/** 半页苏式 HTML：行自上而下，行内条目自右向左，世代签列于右缘签轨 */
+function suHalfHtml(rowsSlice: SuRow[], rowH: number, data: PrintData): string {
+  const segHtml = (seg: SuSeg): string => {
+    const p = data.people[seg.id];
+    if (!p) return '';
+    const headW = seg.first ? SU.nameW + seg.peiIds.length * SU.peiW : 0;
+    const bioW = seg.k * SU.bioLH;
+    const w = bioW + headW;
+    const segW = seg.span * SU.bioLH + headW;
+    const left = -seg.s * SU.bioLH;
+    const head = seg.first
+      ? `<div class="zp-su-frame">${esc(p.name)}</div>${seg.peiIds.map((sid) => {
+          const s = data.people[sid];
+          return s ? `<div class="zp-su-pei">${esc(`配${s.name}`)}</div>` : '';
+        }).join('')}`
+      : '';
+    return `<div class="zp-su-seg" style="width:${segW.toFixed(2)}mm"><div class="zp-su-entry" style="width:${w.toFixed(2)}mm;left:${left.toFixed(2)}mm">${head}<div class="zp-su-bio" style="width:${bioW.toFixed(2)}mm">${bioHtml(p, data, !p.isSpouse)}</div></div></div>`;
+  };
+  const rowsHtml = rowsSlice.map((row, idx) =>
+    `<div class="zp-su-row" style="top:${(idx * rowH).toFixed(2)}mm">${row.segs.map(segHtml).join('')}</div>`
+  ).join('');
+  const tagsHtml = rowsSlice.map((row, idx) =>
+    row.tagGen != null
+      ? `<div class="zp-su-tag" style="top:${(idx * rowH + 1.2).toFixed(2)}mm"><span><i>${esc(shortGenLabel(row.tagGen))}</i></span></div>`
+      : ''
+  ).join('');
+  return `<div class="zp-sutab" style="--su-rowH:${rowH.toFixed(2)}mm;--su-colG:${SU.bioLH}mm">
+    <div class="zp-su-rail">${tagsHtml}</div>
+    ${rowsHtml}
+  </div>`;
 }
 
 /** ===== 图式：吊线图（垂珠长卷）与世系图（五世一图）=====
@@ -429,15 +430,6 @@ interface FigNode {
   id: string;
   gen: number;
   zi: string[];
-}
-
-interface DxSize {
-  w: number;
-  h: number;
-  spW: number;
-  spH: number;
-  spHs: number[];
-  spGap: number;
 }
 
 /** 图式森林：从各支始祖（无父记录者）DFS 出主干人员 */
@@ -493,26 +485,30 @@ function figForest(data: PrintData): { nodes: Record<string, FigNode>; roots: st
   return { nodes, roots, order };
 }
 
-/** 珠（pearl）尺寸：优先用 DOM 实测（与线上 Bn() 一致），无 DOM 时按字数估算 */
-function dxPearlSizes(data: PrintData, ids: string[], u: number): Record<string, DxSize> {
-  const sizeOf = (p: PrintPerson): DxSize => {
-    const nameLen = Array.from(p.name).length;
-    if (p.isSpouse) {
-      // 圆珠：内边距 5px 3px，名 11px
-      return {
-        w: Math.ceil(6 * u + 11 * u * 1.12),
-        h: Math.ceil(10 * u + nameLen * 11 * u * 1.11),
-        spW: 0, spH: 0, spHs: [], spGap: Math.round(4 * u),
-      };
-    }
-    return {
-      w: Math.ceil(8 * u + 15 * u * 1.12),
-      h: Math.ceil(14 * u + nameLen * (15 * u + 15 * u * 0.08)),
-      spW: 0, spH: 0, spHs: [], spGap: Math.round(4 * u),
-    };
+/** 纵向吊线图节点尺寸（复刻 吊线图-2 样张）：优先 DOM 实测，无 DOM 时按字数估算 */
+interface DxvSize {
+  w: number;
+  h: number;
+  spW: number;
+  spHs: number[];
+  spH: number;
+  spGap: number;
+  /** 含配偶珠垂挂的总高 */
+  extH: number;
+}
+
+function dxvNodeSizes(data: PrintData, ids: string[], u: number): Record<string, DxvSize> {
+  const spGap = Math.round(5 * u);
+  const sizeOf = (p: PrintPerson): DxvSize => {
+    const fs = 12.5 * u;
+    const chars = Array.from(p.name).length + (p.label ? Array.from(p.label).length : 0);
+    const w = Math.ceil(16 * u + chars * (fs + 1.5 * u));
+    const h = Math.ceil(10 * u + fs * 1.5);
+    const spW = p.isSpouse ? 0 : Math.ceil(p.pei.length ? 14 * u + 2.5 * 11 * u : 0);
+    return { w, h, spW, spHs: [], spH: 0, spGap, extH: h };
   };
   if (typeof document === 'undefined') {
-    const out: Record<string, DxSize> = {};
+    const out: Record<string, DxvSize> = {};
     ids.forEach((id) => { out[id] = sizeOf(data.people[id]); });
     return out;
   }
@@ -525,314 +521,222 @@ function dxPearlSizes(data: PrintData, ids: string[], u: number): Record<string,
     ids.forEach((id) => {
       const p = data.people[id];
       const el = document.createElement('div');
-      el.className = `zp-dx-pearl${p.isSpouse ? ' is-sp' : ''}`;
-      el.innerHTML = `<div class="zp-dx-n">${esc(p.name)}</div>`;
+      if (p.isSpouse) {
+        el.className = 'zp-dxv-sp';
+        el.textContent = p.name;
+      } else {
+        el.className = 'zp-dxv-node';
+        el.innerHTML = `<div class="zp-dxv-box">${p.label ? `<i>${esc(p.label)}</i>` : ''}<b>${esc(p.name)}</b></div>`;
+      }
       probe.appendChild(el);
       els[id] = el;
     });
     document.body.appendChild(probe);
-    const out: Record<string, DxSize> = {};
     const measure = (el: HTMLElement) => {
       const r = el.getBoundingClientRect();
       return { w: Math.ceil(r.width), h: Math.ceil(r.height) };
     };
+    const out: Record<string, DxvSize> = {};
     ids.forEach((id) => {
       const p = data.people[id];
-      const size: DxSize = { w: 0, h: 0, spW: 0, spH: 0, spHs: [], spGap: Math.round(4 * u) };
       const m = measure(els[id]);
-      size.w = m.w; size.h = m.h;
+      const spHs: number[] = [];
+      let spW = 0;
       if (!p.isSpouse) {
         p.pei.forEach((sid) => {
-          const s = data.people[sid];
-          if (!s || !els[sid]) return;
+          if (!els[sid]) return;
           const sm = measure(els[sid]);
-          size.spHs.push(sm.h);
-          size.spW = Math.max(size.spW, sm.w);
+          spHs.push(sm.h);
+          spW = Math.max(spW, sm.w);
         });
-        size.spH = size.spHs.reduce((a, b2) => a + b2, 0) + Math.max(size.spHs.length - 1, 0) * size.spGap;
       }
-      out[id] = size;
+      const spH = spHs.reduce((a, b) => a + b, 0) + Math.max(0, spHs.length - 1) * spGap;
+      const extH = m.h + (spHs.length ? spGap + spH : 0);
+      out[id] = { w: Math.max(m.w, spW), h: m.h, spW, spHs, spH, spGap, extH };
     });
     probe.remove();
     return out;
   } catch {
-    const out: Record<string, DxSize> = {};
+    const out: Record<string, DxvSize> = {};
     ids.forEach((id) => { out[id] = sizeOf(data.people[id]); });
     return out;
   }
 }
 
-/** 垂珠竖向整洁树（复刻线上 zo 的 C(A)）：同深度轮廓碰撞消解，父子居中对齐 */
-function dxTidyLayout(
-  nodes: Record<string, FigNode>,
-  rootId: string,
-  gap: number,
-  heightOf: (id: string) => number,
-  extHeightOf: (id: string) => number
-): { yOf: Record<string, number>; treeH: number } {
-  const off: Record<string, number> = {};
-  const contours: Record<string, Array<{ d: number; l: number; r: number }>> = {};
-  const kids = (id: string) => nodes[id].zi.filter((c) => nodes[c]);
-  const layout = (id: string): void => {
-    const q = kids(id);
-    // 先递归布局各子树（与线上 I(j) 一致），再处理自身轮廓
-    q.forEach((c) => layout(c));
-    if (!q.length) {
-      // 轮廓按「有效高度」计（配偶堆叠可能高过本人珠），避免上下邻珠重叠
-      contours[id] = [{ d: 0, l: 0, r: extHeightOf(id) }];
-      return;
-    }
-    q.forEach((z, i) => {
-      off[z] = i === 0 ? 0 : off[q[i - 1]] + extHeightOf(q[i - 1]) + gap;
-    });
-    q.forEach((z, i) => {
-      let moved = true;
-      while (moved) {
-        moved = false;
-        for (let le = 0; le < i; le++) {
-          const a = q[le];
-          for (const s1 of contours[a]) {
-            for (const s2 of contours[z]) {
-              if (s1.d !== s2.d) continue;
-              const l1 = off[a] + s1.l;
-              const r1 = off[a] + s1.r;
-              const l2 = off[z] + s2.l;
-              const r2 = off[z] + s2.r;
-              if (l2 < r1 + gap && l1 < r2 + gap) {
-                off[z] = r1 + gap - s2.l;
-                moved = true;
-              }
-            }
-          }
-        }
-      }
-    });
-    // 父珠居中于子女跨度
-    const first = off[q[0]] + heightOf(q[0]) / 2;
-    const last = off[q[q.length - 1]] + heightOf(q[q.length - 1]) / 2;
-    const shift = heightOf(id) / 2 - (first + last) / 2;
-    q.forEach((z) => { off[z] += shift; });
-    // 合并子轮廓（深度以世代差计）
-    const merged: Array<{ d: number; l: number; r: number }> = [];
-    q.forEach((z) => {
-      contours[z].forEach((seg) => {
-        const d = seg.d + nodes[z].gen - nodes[id].gen;
-        const l = off[z] + seg.l;
-        const r = off[z] + seg.r;
-        const hit = merged.find((s) => s.d === d);
-        if (hit) {
-          hit.l = Math.min(hit.l, l);
-          hit.r = Math.max(hit.r, r);
-        } else merged.push({ d, l, r });
-      });
-    });
-    contours[id] = merged;
-  };
-  layout(rootId);
-  const yOf: Record<string, number> = {};
-  const place = (id: string, base: number): void => {
-    yOf[id] = base;
-    kids(id).forEach((c) => place(c, base + off[c]));
-  };
-  place(rootId, 0);
-  const all = Object.keys(yOf);
-  const min = Math.min(...all.map((id) => yOf[id]));
-  if (min < 0) all.forEach((id) => { yOf[id] -= min; });
-  const treeH = Math.max(...all.map((id) => yOf[id] + extHeightOf(id)));
-  return { yOf, treeH };
-}
-
-/** 吊线图（垂珠长卷）：单幅自定义宽页 */
+/** 吊线图（纵向·复刻 吊线图-2 样张）：始祖居上、世代向下生长，
+ * 节点为双线圆角框（称谓小字+名讳横排），配偶椭圆珠垂挂节点下方，
+ * 世代黑签列于右缘，顶部题头条；页宽页高随谱系自适应（不低于所选卷高）。 */
 function diaoxianFigure(data: PrintData, settings: PrintBookSettings): HalfDraft {
   const u = PAPER_SPECS[settings.paper].w / 210;
-  const dxW = Math.max(297, Math.round(settings.dxWidth || 600));
-  const MT = 28, MB = 22, ML = 10.5, MR = 10.5; // mm（线上默认页边距）
-  let contentH = dxW * ZP_IE - (MT + MB) * ZP_IE;
-  const COL_GAP = 34, SPINE_W = 56, SPINE_GAP = 12, TAG_OFF = 24, TAG_W = 26;
-  const MIN_GAP = 22, GAP_MIN = 4;
-
+  const paper = PAPER_SPECS[settings.paper];
+  // 纵向页面：高度自适应（下限为纸型高度），谱系小不强行拉高留白
+  const minPageH = paper.h;
   const { nodes, roots, order } = figForest(data);
   if (!order.length) {
     return { html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] };
   }
   const spouseIds = Array.from(new Set(order.flatMap((id) => data.people[id].pei || [])))
     .filter((id) => data.people[id]?.isSpouse);
-  const sizes = dxPearlSizes(data, [...order, ...spouseIds], u);
-  const heightOf = (id: string) => sizes[id].h;
-  // 有效高度：本人珠与配偶堆叠取大者（配偶珠纵向居中，会上下越出本人珠范围）
-  const extHeightOf = (id: string) => Math.max(sizes[id].h, sizes[id].spH);
-  const extW = (id: string) => sizes[id].w + (sizes[id].spW ? 8 + sizes[id].spW : 0);
+  const sizes = dxvNodeSizes(data, [...order, ...spouseIds], u);
 
-  // 逐支树布局，再横向并卷（传统右起：第一支最右）
-  interface DxTree {
-    colX: Record<number, number>;
-    colW: Record<number, number>;
-    gens: number[];
-    w: number;
-    left: number;
-    yOf: Record<string, number>;
-    treeH: number;
-  }
-  const trees: DxTree[] = [];
-  roots.forEach((rootId) => {
-    // 纵向间距自 MIN_GAP 收窄至下限；仍超高的树不再压缩——
-    // 长卷高度自适应加高（压缩会让珠与珠叠字）
-    let gap = MIN_GAP;
-    let res = dxTidyLayout(nodes, rootId, gap, heightOf, extHeightOf);
-    while (res.treeH > contentH && gap > GAP_MIN) {
-      gap = Math.max(GAP_MIN, gap - 2);
-      res = dxTidyLayout(nodes, rootId, gap, heightOf, extHeightOf);
-    }
-    // 同列防撞兜底：轮廓算法只比较同深度轮廓段，跨深度相邻（如堂支隔代相邻）
-    // 可能仍叠珠；按世代列自上而下钳位（含配偶堆叠越出部分），长卷随后自适应加高
-    const colIds = new Map<number, string[]>();
-    Object.keys(res.yOf).forEach((id) => {
-      const g = nodes[id].gen;
-      const list = colIds.get(g);
-      if (list) list.push(id);
-      else colIds.set(g, [id]);
-    });
-    colIds.forEach((ids) => {
-      ids.sort((a, b) => res.yOf[a] - res.yOf[b]);
-      for (let i = 1; i < ids.length; i++) {
-        const ps = sizes[ids[i - 1]];
-        const cs = sizes[ids[i]];
-        const prevBottom = res.yOf[ids[i - 1]] + Math.max(ps.h, (ps.h + ps.spH) / 2);
-        const curTopOffset = Math.min(0, (cs.h - cs.spH) / 2);
-        if (res.yOf[ids[i]] + curTopOffset < prevBottom + gap) {
-          res.yOf[ids[i]] = prevBottom + gap - curTopOffset;
-        }
+  const H_GAP = Math.round(18 * u);   // 兄弟占位横向间隙
+  const ROW_GAP = Math.round(34 * u); // 世代行距（含吊线段）
+  const TREE_GAP = Math.round(36 * u);// 多支树横向间隙
+  const TAG_W = Math.round(26 * u);   // 右缘世代签宽
+  const TAG_GAP = Math.round(12 * u);
+  const TITLE_H = Math.round(46 * u); // 顶部题头高
+  const PAD = Math.round(14 * u);     // 框内边距
+
+  // 每支树：横向整洁树（占位按珠宽，父子居中对齐）
+  const kidsOf = (id: string) => nodes[id].zi.filter((c) => nodes[c]);
+  interface DxvTree { xOf: Record<string, number>; w: number }
+  const trees: DxvTree[] = roots.map((rootId) => {
+    const j: Record<string, number> = {};
+    const calc = (id: string): number => {
+      const ks = kidsOf(id);
+      let sum = 0;
+      ks.forEach((k) => { sum += calc(k); });
+      sum += H_GAP * Math.max(0, ks.length - 1);
+      j[id] = Math.max(sizes[id].w, sum);
+      return j[id];
+    };
+    calc(rootId);
+    const xOf: Record<string, number> = {};
+    const te = (id: string, le: number): void => {
+      const ks = kidsOf(id);
+      if (ks.length) {
+        let cur = le;
+        ks.forEach((k) => { te(k, cur); cur += j[k] + H_GAP; });
+        const fx = xOf[ks[0]] + sizes[ks[0]].w / 2;
+        const lx = xOf[ks[ks.length - 1]] + sizes[ks[ks.length - 1]].w / 2;
+        xOf[id] = (fx + lx) / 2 - sizes[id].w / 2;
+      } else {
+        xOf[id] = le + (j[id] - sizes[id].w) / 2;
       }
-    });
-    {
-      let maxY = 0;
-      Object.keys(res.yOf).forEach((id) => {
-        const s = sizes[id];
-        maxY = Math.max(maxY, res.yOf[id] + Math.max(s.h, (s.h + s.spH) / 2));
-      });
-      res.treeH = maxY;
-    }
-    const top = Math.max(0, (contentH - res.treeH) / 2);
-    const yOf: Record<string, number> = {};
-    Object.keys(res.yOf).forEach((id) => { yOf[id] = res.yOf[id] + top; });
-    const colW: Record<number, number> = {};
-    Object.keys(nodes).forEach((id) => {
-      if (!yOf[id] && yOf[id] !== 0) return;
-      const g = nodes[id].gen;
-      colW[g] = Math.max(colW[g] || 0, extW(id));
-    });
-    const gens = Object.keys(colW).map(Number).sort((a, b) => a - b);
-    const w = gens.reduce((acc, g) => acc + colW[g], 0) + COL_GAP * (gens.length - 1) + TAG_OFF;
-    const colX: Record<number, number> = {};
-    let cursor = w - TAG_OFF;
-    gens.forEach((g) => {
-      cursor -= colW[g];
-      colX[g] = cursor;
-      cursor -= COL_GAP;
-    });
-    trees.push({ colX, colW, gens, w, left: 0, yOf, treeH: res.treeH });
+    };
+    te(rootId, 0);
+    // 父珠居中可能越出树跨度（单传链），钳回 0..w
+    let minX = 0;
+    Object.keys(xOf).forEach((id) => { minX = Math.min(minX, xOf[id]); });
+    if (minX < 0) Object.keys(xOf).forEach((id) => { xOf[id] -= minX; });
+    let maxR = 0;
+    Object.keys(xOf).forEach((id) => { maxR = Math.max(maxR, xOf[id] + sizes[id].w); });
+    return { xOf, w: Math.max(j[rootId], maxR) };
   });
-  // 长卷高度自适应：取各支所需最大高度（不低于所选幅宽）
-  const minContentH = dxW * ZP_IE - (MT + MB) * ZP_IE;
-  const needContentH = Math.max(minContentH, ...trees.map((t) => t.treeH), 1);
-  if (needContentH > contentH) {
-    // 中心距以珠心为准，加高后把各支重新垂直居中
-    const dCenter = (needContentH - contentH) / 2;
+
+  // 树横向排布：第一支最右（传统右起）
+  const treeSpan = trees.reduce((acc, t) => acc + t.w, 0) + TREE_GAP * Math.max(0, trees.length - 1);
+  const treeLeft: number[] = [];
+  {
+    let fromRight = treeSpan;
     trees.forEach((t) => {
-      Object.keys(t.yOf).forEach((id) => { t.yOf[id] += dCenter; });
+      fromRight -= t.w;
+      treeLeft.push(fromRight);
+      fromRight -= TREE_GAP;
     });
-    contentH = needContentH;
   }
-  // 并卷：rtl，第一支在最右
-  const treeSpan = trees.reduce((acc, t) => acc + t.w, 0) + COL_GAP * Math.max(0, trees.length - 1);
-  let fromRight = treeSpan;
-  trees.forEach((t) => {
-    fromRight -= t.w;
-    t.left = fromRight;
-    fromRight -= COL_GAP;
+
+  // 世代行（各支同代对齐一行）
+  const gens = Array.from(new Set(order.map((id) => nodes[id].gen))).sort((a, b) => a - b);
+  const rowH: Record<number, number> = {};
+  const rowTop: Record<number, number> = {};
+  let acc = 0;
+  gens.forEach((g) => {
+    let h = 0;
+    order.forEach((id) => { if (nodes[id].gen === g) h = Math.max(h, sizes[id].extH); });
+    rowTop[g] = acc;
+    rowH[g] = h;
+    acc += h + ROW_GAP;
+  });
+  const treeH = Math.max(1, acc - ROW_GAP);
+
+  const OY = PAD + TITLE_H;
+  const pos: Record<string, { x: number; y: number }> = {};
+  trees.forEach((t, ti) => {
+    Object.keys(t.xOf).forEach((id) => {
+      pos[id] = { x: PAD + treeLeft[ti] + t.xOf[id], y: OY + rowTop[nodes[id].gen] };
+    });
   });
 
-  const contentW = treeSpan + SPINE_GAP + SPINE_W;
-  const totalW = (ML + MR) * ZP_IE + contentW;
-  const widthMm = totalW / ZP_IE;
-  const heightMm = (contentH + (MT + MB) * ZP_IE) / ZP_IE;
-  const size = { w: Math.round(widthMm * 100) / 100, h: Math.round(heightMm * 100) / 100 };
+  // 同世代行全局防撞：框线含称谓前缀可能宽于占位跨度（父珠居中越出槽位），
+  // 配偶珠居中也会横向越出本人框——按有效半宽自左向右钳位，随后按实际占位定框宽
+  const extHalf = (id: string) => Math.max(0, (sizes[id].spW - sizes[id].w) / 2);
+  gens.forEach((g) => {
+    const ids = order.filter((id) => nodes[id].gen === g).sort((a, b) => pos[a].x - pos[b].x);
+    for (let i = 1; i < ids.length; i++) {
+      const prev = ids[i - 1];
+      const limit = pos[prev].x + sizes[prev].w + extHalf(prev) + H_GAP + extHalf(ids[i]);
+      if (pos[ids[i]].x < limit) pos[ids[i]].x = limit;
+    }
+  });
+  let spanR = PAD;
+  Object.keys(pos).forEach((id) => {
+    spanR = Math.max(spanR, pos[id].x + sizes[id].w + extHalf(id));
+  });
+  const treeSpanAct = spanR - PAD;
 
+  const frameW = PAD + treeSpanAct + TAG_GAP + TAG_W;
+  const frameH = OY + treeH + PAD;
+  const widthMm = Math.max(paper.w, frameW / ZP_IE);
+  const heightMm = Math.max(minPageH, frameH / ZP_IE);
+  const size = { w: Math.round(widthMm * 100) / 100, h: Math.round(heightMm * 100) / 100 };
+  const sheetHpx = heightMm * ZP_IE;
+  const vPad = Math.max(8, (sheetHpx - frameH) / 2);
+
+  // 吊线：父珠底中 → 垂线 → 半程横母线 → 各子珠顶中
   const lines: string[] = [];
   const dots: Array<{ x: number; y: number }> = [];
-  const pearlPos: Record<string, { x: number; y: number }> = {};
-  const tagHtmls: string[] = [];
-  trees.forEach((t) => {
-    const pxOf = (id: string) => t.left + TAG_OFF + t.colX[nodes[id].gen] + t.colW[nodes[id].gen] - sizes[id].w;
-    const cyOf = (id: string) => t.yOf[id] + sizes[id].h / 2;
-    const spExt = (id: string) => (sizes[id].spW ? 8 + sizes[id].spW : 0);
-    const edgeL = (id: string) => pxOf(id) - spExt(id); // rtl：珠左缘（配偶一侧）
-    Object.keys(t.yOf).forEach((id) => { pearlPos[id] = { x: pxOf(id), y: t.yOf[id] }; });
-    Object.keys(nodes).forEach((id) => {
-      if (t.yOf[id] == null) return;
-      const kids = nodes[id].zi.filter((c) => t.yOf[c] != null);
-      if (!kids.length) return;
-      const x1 = pxOf(id);
-      const bus = edgeL(id) - COL_GAP / 2;
-      lines.push(`M${x1} ${cyOf(id)} H${bus}`);
-      dots.push({ x: edgeL(id), y: cyOf(id) });
-      const ys = kids.map(cyOf).sort((a, b) => a - b);
-      if (ys.length > 1) lines.push(`M${bus} ${ys[0]} V${ys[ys.length - 1]}`);
-      kids.forEach((c) => {
-        lines.push(`M${bus} ${cyOf(c)} H${pxOf(c) + sizes[c].w}`);
-        dots.push({ x: pxOf(c) + sizes[c].w, y: cyOf(c) });
-      });
-    });
-    t.gens.forEach((g) => {
-      tagHtmls.push(
-        `<div class="zp-dx-tag" style="width:${TAG_W}px;left:${t.left + TAG_OFF + t.colX[g] + t.colW[g] - TAG_W}px;top:10px"><span><i>${esc(shortGenLabel(g))}</i></span></div>`
-      );
+  Object.keys(nodes).forEach((id) => {
+    const ks = nodes[id].zi.filter((c) => nodes[c] && pos[c]);
+    if (!ks.length || !pos[id]) return;
+    const cx = pos[id].x + sizes[id].w / 2;
+    const y1 = pos[id].y + sizes[id].h;
+    const busY = OY + rowTop[nodes[ks[0]].gen] - ROW_GAP / 2;
+    lines.push(`M${cx.toFixed(2)} ${y1.toFixed(2)} V${busY.toFixed(2)}`);
+    dots.push({ x: cx, y: y1 });
+    const xs = ks.map((k) => pos[k].x + sizes[k].w / 2).sort((a, b) => a - b);
+    if (xs.length > 1) lines.push(`M${xs[0].toFixed(2)} ${busY.toFixed(2)} H${xs[xs.length - 1].toFixed(2)}`);
+    ks.forEach((k) => {
+      const kx = pos[k].x + sizes[k].w / 2;
+      lines.push(`M${kx.toFixed(2)} ${busY.toFixed(2)} V${pos[k].y.toFixed(2)}`);
+      dots.push({ x: kx, y: pos[k].y });
     });
   });
 
   const lineColor = 'var(--zp-rule-strong, #5c5246)';
-  const pearlsHtml = [...order, ...spouseIds].map((id) => {
+  const nodesHtml = order.map((id) => {
     const p = data.people[id];
-    const pos = pearlPos[id];
-    if (!p || !pos) return '';
-    if (p.isSpouse) {
-      // 长卷 rtl：配偶珠靠锚点左缘外侧，纵向居中排列
-      const anchorPei = (() => {
-        for (const pid of order) {
-          const pp = data.people[pid];
-          if (pp && !pp.isSpouse && pp.pei.includes(id)) return pid;
-        }
-        return '';
-      })();
-      const ap = anchorPei ? pearlPos[anchorPei] : null;
-      const asz = anchorPei ? sizes[anchorPei] : null;
-      const own = sizes[id];
-      if (!ap || !asz || !own) return '';
-      const idx = data.people[anchorPei].pei.indexOf(id);
-      let top = ap.y + (asz.h - asz.spH) / 2;
-      for (let i = 0; i < idx; i++) top += asz.spHs[i] + asz.spGap;
-      const left = ap.x - (8 + own.w);
-      return `<div class="zp-dx-pearl is-sp" style="left:${left.toFixed(2)}px;top:${top.toFixed(2)}px"><div class="zp-dx-n">${esc(p.name)}</div></div>`;
-    }
-    return `<div class="zp-dx-pearl${p.fu ? '' : ' is-root'}" style="left:${pos.x.toFixed(2)}px;top:${pos.y.toFixed(2)}px"><div class="zp-dx-n">${esc(p.name)}</div></div>`;
+    const ps = pos[id];
+    if (!p || !ps) return '';
+    const rel = p.label || (p.fu ? '' : '始祖');
+    const sps = p.pei.map((sid) => data.people[sid]).filter(Boolean)
+      .map((s) => `<div class="zp-dxv-sp">${esc(s.name)}</div>`).join('');
+    return `<div class="zp-dxv-node${p.fu ? '' : ' is-root'}" style="left:${ps.x.toFixed(2)}px;top:${ps.y.toFixed(2)}px">
+      <div class="zp-dxv-box">${rel ? `<i>${esc(rel)}</i>` : ''}<b>${esc(p.name)}</b></div>
+      ${sps ? `<div class="zp-dxv-sps">${sps}</div>` : ''}
+    </div>`;
   }).join('');
 
+  const tagH = Math.round(48 * u);
+  const tagsHtml = gens.map((g) =>
+    `<div class="zp-dxv-tag" style="left:${(PAD + treeSpanAct + TAG_GAP).toFixed(2)}px;top:${(OY + rowTop[g] + Math.max(0, (rowH[g] - tagH) / 2)).toFixed(2)}px"><span><i>${esc(shortGenLabel(g))}</i></span></div>`
+  ).join('');
+
   const b = settings.book;
-  const spineHtmlDx = `<div class="zp-dx-spine" style="left:${(treeSpan + SPINE_GAP).toFixed(2)}px">
-    ${b.pu ? `<span class="zp-dx-sp-pu">${esc(b.pu)}</span>` : ''}
-    ${b.juan ? `<span class="zp-dx-sp-juan">${esc(b.juan)}</span>` : ''}
-    ${b.fang ? `<span class="zp-dx-sp-fang">${esc(b.fang)}</span>` : ''}
-    ${b.tang ? `<span class="zp-dx-sp-tang">${esc(b.tang)}</span>` : ''}
-    <span class="zp-dx-sp-no">卷首</span>
+  const titleHtml = `<div class="zp-dxv-title" style="left:${PAD}px;right:${PAD}px;top:${PAD}px;height:${TITLE_H}px">
+    ${b.pu ? `<span class="zp-dxv-t-pu">${esc(b.pu)}</span>` : ''}
+    ${b.juan ? `<span>${esc(b.juan)}</span>` : ''}
+    ${b.fang ? `<span>${esc(b.fang)}</span>` : ''}
+    ${b.tang ? `<span class="zp-dxv-t-tang">${esc(b.tang)}</span>` : ''}
   </div>`;
 
-  const html = `<div class="zp-dx-frame" style="width:${contentW.toFixed(2)}px;height:${contentH.toFixed(2)}px;margin:${(MT * ZP_IE).toFixed(2)}px ${(MR * ZP_IE).toFixed(2)}px ${(MB * ZP_IE).toFixed(2)}px ${(ML * ZP_IE).toFixed(2)}px;--zp-u:${u}">
-    <svg class="zp-dx-lines" aria-hidden="true"><path d="${lines.join('')}" fill="none" stroke="${lineColor}" stroke-width="0.9" stroke-linecap="round"/>${dots.map((d) => `<circle cx="${d.x.toFixed(2)}" cy="${d.y.toFixed(2)}" r="1.6" fill="${lineColor}"/>`).join('')}</svg>
-    ${pearlsHtml}
-    ${spineHtmlDx}
-    ${tagHtmls.join('')}
+  const html = `<div class="zp-dxv-frame" style="width:${frameW.toFixed(2)}px;height:${frameH.toFixed(2)}px;margin:${vPad.toFixed(2)}px auto;--zp-u:${u}">
+    <svg class="zp-dxv-lines" aria-hidden="true" viewBox="0 0 ${frameW.toFixed(2)} ${frameH.toFixed(2)}"><path d="${lines.join('')}" fill="none" stroke="${lineColor}" stroke-width="1" stroke-linecap="round"/>${dots.map((d) => `<circle cx="${d.x.toFixed(2)}" cy="${d.y.toFixed(2)}" r="1.7" fill="${lineColor}"/>`).join('')}</svg>
+    ${titleHtml}
+    ${nodesHtml}
+    ${tagsHtml}
   </div>`;
-  return { html, gens: Array.from(new Set(order.map((id) => nodes[id].gen))), personIds: [...order, ...spouseIds], raw: true, size };
+  return { html, gens, personIds: [...order, ...spouseIds], raw: true, size };
 }
 
 /** 世系图框（与 PrintPage.css 的 .zp-half/.zp-body-fig 尺寸对齐） */
@@ -1063,27 +967,82 @@ function shixiFigures(data: PrintData, settings: PrintBookSettings): HalfDraft[]
 }
 
 
-function diejiiColsHtml(ids: string[], data: PrintData): string {
-  const colOf = (p: PrintPerson, colCls: string, headCls: string) => {
-    const len = Math.max(3, Array.from(p.name).length);
-    return `<div class="zp-diejii-col ${colCls}" style="--zp-name-len:${len}">
-      <div class="zp-diejii-head ${headCls}">
-        ${p.label ? `<span class="zp-rel">${esc(p.label)}</span>` : ''}
-        <span class="zp-name">${esc(p.name)}</span>
-      </div>`;
-  };
-  return ids.map((id) => {
-    const p = data.people[id];
-    if (!p) return '';
-    const main = `${colOf(p, '', '')}
-      ${bioColumn(p, data, 'zp-bio-col-diejii')}
+/** ===== 牒记（复刻 牒记-1 样张）：按世排列，行内世代黑签领起 =====
+ * 一世一段：黑签窄栏领起，之后一人一栏（称谓 + 框线名讳 + 竖排行传），
+ * 配偶独立栏随行；行传在 20mm 栏宽内自动折列，列距按字数自适应。 */
+const DJ = { tagW: 9, colW: 20, headH: 18, bioFS: 2.45 };
+
+function djHalves(data: PrintData, settings: PrintBookSettings): Array<{ items: string[]; gens: number[]; persons: string[] }> {
+  const contentW = halfContentWidth(settings);
+  const contentH = sheetSize(settings).h - 5 - 4 - 8;
+  const bioH = contentH - DJ.headH;
+  const charsPerLine = Math.max(8, Math.floor((bioH - 2) / (DJ.bioFS * 1.15)));
+  const colHtml = (p: PrintPerson, isSpouse: boolean): string => {
+    const chars = bioCharCount(p, data, !isSpouse);
+    const textCols = Math.max(1, Math.ceil(chars / charsPerLine));
+    // 行距自适应：字多则收窄列距，保证不裁切
+    const lh = Math.min(5.2, Math.max(3.3, (DJ.colW - 2) / textCols));
+    const label = isSpouse ? '配' : p.label;
+    return `<div class="zp-dj-col${isSpouse ? ' is-sp' : ''}" style="--dj-lh:${lh.toFixed(2)}mm">
+      ${label ? `<span class="zp-dj-label">${esc(label)}</span>` : ''}
+      <span class="zp-dj-name">${esc(p.name)}</span>
+      <div class="zp-dj-bio">${bioHtml(p, data, !isSpouse)}</div>
     </div>`;
-    const spouses = p.pei.map((sid) => data.people[sid]).filter(Boolean)
-      .map((s) => `${colOf(s, 'zp-diejii-col-spouse', 'zp-diejii-head-spouse')}
-        ${bioColumn(s, data, 'zp-bio-col-spouse', false)}
-      </div>`).join('');
-    return main + spouses;
-  }).join('');
+  };
+  type Entry = { kind: 'tag' | 'col'; w: number; html: string; gen: number; persons: string[] };
+  const entries: Entry[] = [];
+  for (let g = data.minGen; g <= data.maxGen; g++) {
+    const ids = (data.gens.get(g) || []).filter((id) => {
+      const p = data.people[id];
+      return p && !p.isSpouse;
+    });
+    if (!ids.length) continue;
+    entries.push({ kind: 'tag', w: DJ.tagW, html: `<div class="zp-dj-tag"><span><i>${esc(shortGenLabel(g))}</i></span></div>`, gen: g, persons: [] });
+    ids.forEach((id) => {
+      const p = data.people[id];
+      const persons = [id, ...p.pei.filter((sid) => data.people[sid]?.isSpouse)];
+      let html = colHtml(p, false);
+      p.pei.forEach((sid) => {
+        const s = data.people[sid];
+        if (s?.isSpouse) html += colHtml(s, true);
+      });
+      entries.push({ kind: 'col', w: DJ.colW * (1 + p.pei.filter((sid) => data.people[sid]?.isSpouse).length), html, gen: g, persons });
+    });
+  }
+  // 装半页：整栏不可拆；世代签不孤悬（放不下时随下一栏挪到新半页）
+  const halves: Array<{ items: string[]; gens: number[]; persons: string[] }> = [];
+  let cur: { items: string[]; gens: number[]; persons: string[]; w: number } | null = null;
+  const flush = () => {
+    if (cur && cur.items.length) {
+      halves.push({ items: cur.items, gens: Array.from(new Set(cur.gens)), persons: cur.persons });
+    }
+    cur = null;
+  };
+  for (let ei = 0; ei < entries.length; ei++) {
+    const e = entries[ei];
+    if (!cur) cur = { items: [], gens: [], persons: [], w: 0 };
+    if (cur.w + e.w > contentW && cur.items.length) {
+      const lastWasTag = cur.items[cur.items.length - 1].startsWith('<div class="zp-dj-tag"');
+      if (lastWasTag) cur.items.pop();
+      flush();
+      cur = { items: [], gens: [], persons: [], w: 0 };
+      if (lastWasTag) {
+        // 世代签挪到新半页领起
+        const tagEntry = entries[ei - 1];
+        if (tagEntry?.kind === 'tag') {
+          cur.items.push(tagEntry.html);
+          cur.w += tagEntry.w;
+          if (!cur.gens.includes(tagEntry.gen)) cur.gens.push(tagEntry.gen);
+        }
+      }
+    }
+    cur.items.push(e.html);
+    cur.w += e.w;
+    if (!cur.gens.includes(e.gen)) cur.gens.push(e.gen);
+    cur.persons.push(...e.persons);
+  }
+  flush();
+  return halves;
 }
 
 /** 现代：横排表格（关系 / 姓名 / 行传，按世代分节） */
@@ -1151,19 +1110,19 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
       });
     }
   } else if (style === 'sushi') {
-    // 苏式表栏：阅读顺序即 data.order（本人→配偶→子女，DFS），配偶条目紧随本人
-    const entries = data.order.filter((id) => data.people[id]);
-    const { halves, colG } = sutabPack(entries, data, settings);
-    if (!halves.length) {
+    // 苏式：世代分段装行，右缘世代签；每半页 3 行
+    const { rows, rowH } = suLayout(data, settings);
+    if (!rows.length) {
       drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
     } else {
-      halves.forEach((half) => {
+      for (let i = 0; i < rows.length; i += SU.rowsPerHalf) {
+        const slice = rows.slice(i, i + SU.rowsPerHalf);
         drafts.push({
-          html: sutabHalfHtml(half, colG, data),
-          gens: half.gens,
-          personIds: half.personIds,
+          html: suHalfHtml(slice, rowH, data),
+          gens: Array.from(new Set(slice.map((r) => r.gen))),
+          personIds: slice.flatMap((r) => r.segs.filter((s) => s.first).flatMap((s) => [s.id, ...s.peiIds])),
         });
-      });
+      }
     }
   } else if (style === 'diaoxian') {
     // 吊线图（垂珠长卷）：单幅自定义宽页（与线上一致，图形谱不排封面目录）
@@ -1172,33 +1131,15 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
     // 世系图（五世一图）：一图一页，承上接下连图
     shixiFigures(data, settings).forEach((d) => drafts.push(d));
   } else if (style === 'diejii') {
-    // 按栏宽装页：一人（含配偶各 1 栏）× 20mm，装满半页再换页，避免固定 5 人大片留空
-    const COL = 20;
-    const maxCols = Math.max(3, Math.floor(halfContentWidth(settings) / COL));
-    const groups: string[][] = [];
-    let cur: string[] = [];
-    let used = 0;
-    mainIds.forEach((id) => {
-      const p = data.people[id];
-      if (!p) return;
-      const cols = Math.min(maxCols, 1 + p.pei.length);
-      if (cur.length && used + cols > maxCols) {
-        groups.push(cur);
-        cur = [];
-        used = 0;
-      }
-      cur.push(id);
-      used += cols;
-    });
-    if (cur.length) groups.push(cur);
-    if (!groups.length) {
+    // 牒记：按世排列，行内世代签领起，一人一栏装满半页再换页
+    const halves = djHalves(data, settings);
+    if (!halves.length) {
       drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
-    } else groups.forEach((ids) => {
-      const personIds = ids.flatMap((id) => entryPersonIds(data.people[id]));
+    } else halves.forEach((h) => {
       drafts.push({
-        html: `<div class="zp-diejii">${diejiiColsHtml(ids, data)}</div>`,
-        gens: ids.map((id) => data.people[id].gen),
-        personIds,
+        html: `<div class="zp-dj-flow">${h.items.join('')}</div>`,
+        gens: h.gens,
+        personIds: h.persons,
       });
     });
   } else if (style === 'xiandai') {
@@ -1208,9 +1149,10 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
     const bioW = halfContentWidth(settings) * 0.68;
     const rowHOf = (p: PrintPerson): number => {
       const chars = bioCharCount(p, data, true);
-      const cpl = Math.max(10, Math.floor((bioW - 4) / 3.0));
+      const cpl = Math.max(10, Math.floor((bioW - 4) / 3.05));
       const lines = Math.max(1, Math.ceil(chars / cpl));
-      return 6.4 + lines * 4.5;
+      // 实测行高：8.5pt×1.65 行距 ≈ 5.0mm + 边框/内边距 6.6mm
+      return 6.6 + lines * 5.0;
     };
     type ModernEntry = { gen: number; personIds: string[]; genRow: string; rows: string[]; h: number };
     const entries: ModernEntry[] = [];
