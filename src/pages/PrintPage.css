@@ -392,94 +392,140 @@
   border-bottom: 1px solid #8a7a64;
 }
 
-/* 苏式：无横格线，父子以朱砂垂丝相连 */
-.zp-band-sushi {
-  border-bottom: none;
-}
-
-/* 页边黑底白字世代签 */
-.zp-gen-edge {
-  position: absolute;
-  right: -5mm;
-  top: 0;
-  bottom: 0;
-  width: 5mm;
-  background: #2f3a2f;
-  color: #fcf9f2;
-  font-size: 8pt;
-  letter-spacing: 0.12em;
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid #f8f4ea;
-  box-sizing: border-box;
-}
-
-.zp-band-sushi .zp-gen-edge {
-  top: 1mm;
-  bottom: 1mm;
-}
-
-.zp-band-cols {
-  flex: 1;
-  min-width: 0;
+/* ==================== 苏式表栏（复刻 zupu 线上样张） ==================== */
+.zp-sutab {
   display: flex;
   flex-direction: row-reverse;
-  justify-content: flex-start;
   align-items: stretch;
+  height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
-/* 苏式每代等宽排布，垂丝与谱名精确对齐 */
-.zp-band-sushi .zp-band-cols {
-  display: grid;
-  grid-template-columns: repeat(var(--zp-cell-count, 1), minmax(0, 1fr));
-  grid-template-rows: minmax(0, 1fr);
-  direction: rtl;
+/* 世代签栏：占 2 栏，黑底白字竖排世代名 */
+.zp-tagcol {
+  flex: 0 0 calc(var(--sutab-colG, 5.56mm) * 2);
+  position: relative;
+  border-left: 1px solid rgba(42, 33, 24, 0.85);
+  box-sizing: border-box;
 }
 
-.zp-band-sushi .zp-entry {
-  flex: 1 1 0;
-  width: 100%;
-  min-height: 0;
+.zp-tagbox {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 27.5mm;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.zp-band-sushi .zp-bio-col,
-.zp-band-sushi .zp-bio-col-spouse {
-  min-width: 8mm;
+.zp-tagbox span {
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  letter-spacing: 0.18em;
+  background: #1d1812;
+  color: #f7f1e1;
+  font-size: 3.7mm;
+  font-weight: 700;
+  padding: 3.2mm 1.5mm;
+  border: 1px solid rgba(42, 33, 24, 0.85);
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
 }
 
-/* 苏式垂丝：带间连线区 */
-.zp-sushi-gap {
-  flex: none;
-  height: 4mm;
+.zp-tagbox span i {
+  font-style: normal;
+}
+
+/* 人栏：世代签之后一人一段，段内 person 向左偏移实现行传跨栏续排 */
+.zp-pseg {
+  position: relative;
+  overflow: hidden;
+  flex: 0 0 auto;
+  height: 100%;
+  box-sizing: border-box;
+}
+
+.zp-person {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  border-left: 1px solid rgba(42, 33, 24, 0.85);
+  box-sizing: border-box;
+}
+
+/* 栏头：称谓签 + 竖排大字谱名（叠在行传之上，占顶部 27.5mm） */
+.zp-phead {
+  height: 27.5mm;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 1.8mm 1.4mm 0;
+  box-sizing: border-box;
   position: relative;
 }
 
-.zp-sushi-gap svg {
-  width: 100%;
+.zp-plabel {
+  font-size: 2.9mm;
+  line-height: 1.35;
+  letter-spacing: 0.06em;
+  width: 2.7em;
+  text-align: center;
+  color: rgba(42, 33, 24, 0.62);
+  white-space: nowrap;
+}
+
+.zp-pname {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  font-size: 6.35mm;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  line-height: 1;
+  margin-top: 1.4mm;
+  padding: 0.3mm 0.7mm;
+  color: #2a2118;
+}
+
+.zp-person.is-pei .zp-pname {
+  font-size: 4.2mm;
+}
+
+.zp-person.is-pei .zp-plabel {
+  color: #a63a2b;
+}
+
+/* 竖排行传：列距与栏宽一致，列满自动向左换列 */
+.zp-pbio {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  writing-mode: vertical-rl;
+  font-size: 2.91mm;
+  line-height: var(--sutab-colG, 5.56mm);
+  letter-spacing: 0.06em;
+  text-align: justify;
+  line-break: strict;
+  padding: 2.4mm 2.1mm;
+  color: #33291d;
+  box-sizing: border-box;
+}
+
+.zp-pbio-in {
   height: 100%;
-  fill: none;
-  stroke: #b85042;
-  stroke-width: 1.15;
-  opacity: 0.85;
 }
 
-.zp-band-sushi .zp-name-col::before,
-.zp-band-sushi .zp-name-col::after {
-  content: '';
-  position: absolute;
-  left: 2.5mm;
-  width: 1px;
-  height: 2mm;
-  background: #b85042;
-  opacity: 0.8;
+.zp-pbio .zp-ref {
+  color: #a63a2b;
 }
 
-.zp-band-sushi .zp-name-col::before { top: 0; }
-.zp-band-sushi .zp-name-col::after { bottom: 0; }
 
 /* ==================== 谱面人物条目：大字姓名列 + 竖排行传多列 ==================== */
 .zp-entry {

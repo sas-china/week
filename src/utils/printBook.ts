@@ -15,7 +15,7 @@ export const PAPER_SPECS: Record<PrintBookSettings['paper'], { label: string; w:
 
 export const PRINT_STYLE_INFO: Record<PrintBookSettings['style'], { label: string; desc: string }> = {
   oushi: { label: '欧式', desc: '一世一横格，大字谱名配竖排行传，世代横带分明' },
-  sushi: { label: '苏式', desc: '垂丝世系，父子以朱砂垂丝相连，脉络清晰' },
+  sushi: { label: '苏式', desc: '表栏排版：一人一栏，世代黑签领起，行传竖排多列（复刻线上样张）' },
   diejii: { label: '牒记', desc: '一人一栏，栏顶大字领起、行传竖排多列' },
   xiandai: { label: '现代', desc: '横排表格：关系／姓名／行传，简明易读' },
 };
@@ -260,36 +260,133 @@ function oushiBandHtml(gen: number, ids: string[], data: PrintData): string {
   </div>`;
 }
 
-/** 苏式：垂丝世系，父子以朱砂细线相连，无横格分隔线；每代等宽排布使垂丝精确对齐谱名 */
-function sushiBandHtml(bands: Array<{ gen: number; ids: string[] }>, data: PrintData): string {
-  const out: string[] = [];
-  const xOf = (idx: number, count: number) => 1 - (idx + 0.1) / count;
-  bands.forEach((band, i) => {
-    const entries = band.ids.map((id) => data.people[id]).filter(Boolean)
-      .map((p) => entryHtml(p, data, 'sushi')).join('');
-    out.push(`<div class="zp-band zp-band-sushi" data-gen="${band.gen}" style="--zp-cell-count:${band.ids.length}">
-      <span class="zp-gen-edge">${esc(shortGenLabel(band.gen))}</span>
-      <div class="zp-band-cols">${entries}</div>
-    </div>`);
-    const next = bands[i + 1];
-    if (!next || next.gen !== band.gen + 1) return;
-    const paths: string[] = [];
-    band.ids.forEach((pid, pi) => {
-      const p = data.people[pid];
-      if (!p) return;
-      p.zi.forEach((cid) => {
-        const ci = next.ids.indexOf(cid);
-        if (ci < 0) return;
-        const px = (xOf(pi, band.ids.length) * 1000).toFixed(1);
-        const cx = (xOf(ci, next.ids.length) * 1000).toFixed(1);
-        paths.push(`<path d="M ${px} 0 V 5 H ${cx} V 10"/>`);
-      });
-    });
-    if (paths.length) {
-      out.push(`<div class="zp-sushi-gap"><svg viewBox="0 0 1000 10" preserveAspectRatio="none" aria-hidden="true">${paths.join('')}</svg></div>`);
+/** ===== 苏式表栏：复刻 zupu 线上样张（世代黑签 + 一人一栏 + 竖排行传 + 跨栏续排） =====
+ * 布局参数按样张 --u=1 时的 px 值换算为 mm（1mm ≈ 3.7795px） */
+const SUTAB = {
+  bioLH: 5.56, // 行传列距 mm（样张 --bio-lh 21px）
+  bioFS: 2.91, // 行传字号 mm（样张 --bio-fs 11px）
+  headH: 27.5, // 栏头（谱名区）高 mm（样张 --headH 104px）
+  nameFS: 6.35, // 谱名字号 mm（24px）
+  peiNameFS: 4.2, // 配偶谱名字号 mm（16px）
+  tagCols: 2, // 世代签占栏数（样张 tagcol flex-basis = colG×2）
+  bioPadB: 2.1, // 行传列向留白 mm（--padB 8px）
+};
+
+interface SutabItem {
+  /** 世代签（占据 tagCols 栏） */
+  tag?: number;
+  id?: string;
+  /** 行传已排过的列数（跨栏续排偏移） */
+  s?: number;
+  /** 本半页占用的栏数 */
+  span?: number;
+  /** 行传总栏数 */
+  k?: number;
+}
+
+interface SutabHalf {
+  items: SutabItem[];
+  gens: number[];
+  personIds: string[];
+}
+
+/** 半页表栏的可用内容区（与 PrintPage.css 的 .zp-half/.zp-head/.zp-body 边距对齐） */
+function sutabContent(settings: PrintBookSettings): { w: number; h: number } {
+  const size = sheetSize(settings);
+  const isTongzi = settings.printMode === 'tongzi';
+  // 半页宽 - zp-half 左右 padding 4mm×2 - zp-body padding-right 5mm
+  const w = size.w / 2 - (isTongzi ? 9 : 10) - 8 - 5;
+  // 页高 - zp-half 上下 padding 5+4mm - 书眉区约 8mm - 栏头高
+  const h = size.h - 5 - 4 - 8 - SUTAB.headH;
+  return { w, h };
+}
+
+/** 每人行传所需栏数：照样张 zt()——字符数×字号/栏高，向上取偶，最少 2 栏 */
+function sutabColsOf(id: string, data: PrintData, bioH: number): number {
+  const p = data.people[id];
+  if (!p) return 2;
+  // 引用占位符按「（见X页）」约 4 字计
+  const raw = bioHtml(p, data, !p.isSpouse).replace(/@@ZPREF\([^)]+\)@@/g, '@@@@');
+  const chars = raw.replace(/<[^>]*>/g, '').length || 4;
+  const k = Math.max(2, Math.ceil((chars * SUTAB.bioFS) / bioH - 0.05));
+  return k % 2 ? k + 1 : k;
+}
+
+/** 表栏分页（照样张 pt()）：世代签占 2 栏领起，一人一栏，放不下时行传跨半页续排 */
+function sutabPack(
+  entries: string[],
+  data: PrintData,
+  settings: PrintBookSettings
+): { halves: SutabHalf[]; colG: number } {
+  const { w: contentW, h: bioH } = sutabContent(settings);
+  const N = Math.max(4, 2 * Math.floor(contentW / 2 / SUTAB.bioLH));
+  const colG = contentW / N;
+  const E = N;
+  const halves: SutabHalf[] = [];
+  let cur: SutabItem[] = [];
+  let used = 0;
+  let lastGen = -1;
+  let gens: number[] = [];
+  let personIds: string[] = [];
+  const flush = () => {
+    if (!cur.length) return;
+    halves.push({ items: cur, gens, personIds });
+    cur = [];
+    used = 0;
+    gens = [];
+    personIds = [];
+  };
+  for (const id of entries) {
+    const p = data.people[id];
+    if (!p) continue;
+    if (p.gen !== lastGen) {
+      // 换代：剩余空间放不下世代签（2 栏）则先收页，新页以世代签领起
+      if (used + SUTAB.tagCols > E) flush();
+      cur.push({ tag: p.gen });
+      used += SUTAB.tagCols;
+      lastGen = p.gen;
+      gens.push(p.gen);
     }
-  });
-  return out.join('');
+    const k = sutabColsOf(id, data, bioH);
+    personIds.push(id);
+    let c = 0;
+    while (c < k) {
+      const rest = E - used;
+      if (rest <= 0) {
+        flush();
+        continue;
+      }
+      const d = Math.min(k - c, rest);
+      cur.push({ id, s: c, span: d, k });
+      c += d;
+      used += d;
+      if (c < k) flush();
+    }
+  }
+  flush();
+  return { halves, colG };
+}
+
+/** 半页表栏 HTML：世代签 + 各人栏（传统右起，DOM 顺序即右→左阅读序） */
+function sutabHalfHtml(half: SutabHalf, colG: number, data: PrintData): string {
+  const items = half.items
+    .map((it) => {
+      if (it.tag != null) {
+        return `<div class="zp-tagcol"><div class="zp-tagbox"><span><i>${esc(shortGenLabel(it.tag))}</i></span></div></div>`;
+      }
+      const p = data.people[it.id!];
+      if (!p) return '';
+      const w = (it.k! * colG).toFixed(2);
+      const left = (-it.s! * colG).toFixed(2);
+      const segW = (it.span! * colG).toFixed(2);
+      const head =
+        it.s === 0
+          ? `<div class="zp-phead">${p.label ? `<div class="zp-plabel">${esc(p.label)}</div>` : ''}<div class="zp-pname">${esc(p.name)}</div></div>`
+          : '';
+      return `<div class="zp-pseg" style="width:${segW}mm"><div class="zp-person${p.isSpouse ? ' is-pei' : ''}" style="width:${w}mm;left:${left}mm">${head}<div class="zp-pbio" style="width:${w}mm"><div class="zp-pbio-in">${bioHtml(p, data, !p.isSpouse)}</div></div></div></div>`;
+    })
+    .join('');
+  return `<div class="zp-sutab" style="--sutab-colG:${colG.toFixed(2)}mm">${items}</div>`;
 }
 
 /** 牒记：一人一栏，栏顶大字领起，栏内行传竖排多列；配偶各占一栏紧随其后 */
@@ -329,13 +426,11 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
   const prefixCount = (settings.showCover ? 1 : 0) + (settings.showToc ? 1 : 0);
   const drafts: HalfDraft[] = [];
 
-  if (style === 'oushi' || style === 'sushi') {
-    // 苏式为每代等宽格，正16开半页较窄，每格只放 1 人，避免「主干＋配偶」溢出压到相邻格与世代签
-    const bandSize = style === 'sushi' && sheetSize(settings).w < 205 ? 1 : 2;
+  if (style === 'oushi') {
     const bands: Array<{ gen: number; ids: string[] }> = [];
     for (let gen = data.minGen; gen <= data.maxGen; gen++) {
       const ids = (data.gens.get(gen) || []).filter((id) => mainIds.includes(id));
-      chunk(ids, bandSize).forEach((piece) => bands.push({ gen, ids: piece }));
+      chunk(ids, 2).forEach((piece) => bands.push({ gen, ids: piece }));
     }
     if (!bands.length) {
       drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
@@ -343,10 +438,23 @@ export function buildPrintSheets(data: PrintData, settings: PrintBookSettings): 
       chunk(bands, 4).forEach((group) => {
         const gens = Array.from(new Set(group.map((b) => b.gen)));
         const personIds = group.flatMap((b) => b.ids.flatMap((id) => entryPersonIds(data.people[id])));
-        const html = style === 'sushi'
-          ? sushiBandHtml(group, data)
-          : group.map((b) => oushiBandHtml(b.gen, b.ids, data)).join('');
+        const html = group.map((b) => oushiBandHtml(b.gen, b.ids, data)).join('');
         drafts.push({ html: `<div class="zp-bands">${html}</div>`, gens, personIds });
+      });
+    }
+  } else if (style === 'sushi') {
+    // 苏式表栏：阅读顺序即 data.order（本人→配偶→子女，DFS），配偶条目紧随本人
+    const entries = data.order.filter((id) => data.people[id]);
+    const { halves, colG } = sutabPack(entries, data, settings);
+    if (!halves.length) {
+      drafts.push({ html: '<div class="zp-empty">当前代数范围内没有可排版的人员</div>', gens: [], personIds: [] });
+    } else {
+      halves.forEach((half) => {
+        drafts.push({
+          html: sutabHalfHtml(half, colG, data),
+          gens: half.gens,
+          personIds: half.personIds,
+        });
       });
     }
   } else if (style === 'diejii') {
