@@ -704,6 +704,11 @@
   border-left: 1px solid rgba(42, 33, 24, 0.38);
 }
 
+/* 最左栏与末尾空白之间不画界线（避免圈出空格子） */
+.zp-dj-flow > *:last-child {
+  border-left: none;
+}
+
 /* 横格线：名讳栏下一条贯穿整页的横线（--dj-headH 由排版按该半页最高名讳栏给出），
    名讳框底边贴线、世代黑签挂线下、行传自线下统一起排 */
 .zp-dj-flow::before {
@@ -762,9 +767,11 @@
   font-style: normal;
 }
 
-/* 人物栏：称谓 + 框线名讳 + 竖排行传（栏宽 20mm，行传自动折列） */
+/* 人物栏：称谓 + 框线名讳 + 竖排行传（基准 20mm；半页剩余空隙由各栏均摊，
+   格子铺满整页与 牒记-1 样张一致，上限 25mm 防止稀疏页栏宽过大） */
 .zp-dj-col {
-  flex: 0 0 20mm;
+  flex: 1 1 20mm;
+  max-width: 25mm;
   display: flex;
   flex-direction: column;
   align-items: center;
