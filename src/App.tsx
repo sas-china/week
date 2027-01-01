@@ -15,6 +15,7 @@ const PersonsPage = lazy(() => import('./pages/PersonsPage'));
 const PersonEditPage = lazy(() => import('./pages/PersonEditPage'));
 const PersonDetailPage = lazy(() => import('./pages/PersonDetailPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const PrintPage = lazy(() => import('./pages/PrintPage'));
 
 // 路由级 loading 占位：chunk 加载期间展示，避免白屏
 function RouteLoading() {
@@ -99,6 +100,14 @@ function App() {
             element={
               <Suspense fallback={<RouteLoading />}>
                 <SettingsPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/print"
+            element={
+              <Suspense fallback={<RouteLoading />}>
+                <PrintPage />
               </Suspense>
             }
           />

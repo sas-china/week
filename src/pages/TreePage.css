@@ -74,6 +74,52 @@
   flex-shrink: 0;
 }
 
+/* 称谓叫法切换：书面 | 俗称 分段控件 */
+.kinship-style-seg {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 2px;
+  gap: 2px;
+  border: 1.5px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-bg-input);
+  flex-shrink: 0;
+}
+
+.kinship-style-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--space-2) - 2px) var(--space-3);
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.kinship-style-seg-btn:hover {
+  color: var(--color-accent);
+}
+
+.kinship-style-seg-btn.active {
+  background-color: var(--color-accent);
+  color: var(--color-text-inverse);
+  font-weight: 500;
+  cursor: default;
+}
+
+.kinship-style-seg-btn:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
 .btn-coordinates-active {
   background-color: var(--color-accent) !important;
   border-color: var(--color-accent) !important;

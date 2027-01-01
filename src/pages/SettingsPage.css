@@ -953,3 +953,13 @@
     font-size: 16px;
   }
 }
+
+/* 族谱书册信息（古籍排版）：两列字段网格 */
+.settings-book-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px 16px;
+}
+.settings-book-grid .form-group {
+  margin-bottom: 0;
+}

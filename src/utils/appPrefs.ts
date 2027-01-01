@@ -7,14 +7,33 @@ import {
   getAppPrefs,
   saveAppPrefs,
 } from './appSettings';
+import type { KinshipStyle } from './kinship';
 
-export type { AppPrefs, TreeLayoutMode };
+export type { AppPrefs, TreeLayoutMode, KinshipStyle };
 export { getAppPrefs, saveAppPrefs };
 
 /** 家谱树节点布局变更事件（通知 TreePage 重建图） */
 export const TREE_LAYOUT_MODE_EVENT = 'yiranji-tree-layout-mode-changed';
 /** 家谱树人员位置锁定变更事件（通知 TreePage 切换拖拽开关） */
 export const TREE_POSITION_LOCK_EVENT = 'yiranji-tree-position-lock-changed';
+/** 称谓叫法（书面语/俗称）变更事件 */
+export const KINSHIP_STYLE_EVENT = 'yiranji-kinship-style-changed';
+
+/** 读取称谓叫法（未设置默认 formal 书面语） */
+export function getKinshipStyle(): KinshipStyle {
+  return getAppPrefs().kinshipStyle === 'colloquial' ? 'colloquial' : 'formal';
+}
+
+/** 设置称谓叫法并广播变更事件 */
+export function setKinshipStyle(style: KinshipStyle) {
+  const prefs = { ...getAppPrefs(), kinshipStyle: style };
+  saveAppPrefs(prefs);
+  try {
+    window.dispatchEvent(new CustomEvent(KINSHIP_STYLE_EVENT, { detail: style }));
+  } catch {
+    // 环境不支持 CustomEvent 时忽略
+  }
+}
 
 /** 读取家谱树节点布局方式（未设置默认返回 aligned，即同辈齐平） */
 export function getTreeLayoutMode(): TreeLayoutMode {

@@ -201,9 +201,29 @@ export interface FamilyMeta {
 
 // ==================== 应用状态 ====================
 
+/** 族谱书册信息：随家谱档案保存（含服务器同步），供古籍排版与导出 PDF 封面使用 */
+export interface BookInfo {
+  /** 书名（谱名） */
+  pu: string;
+  /** 卷次 */
+  juan: string;
+  /** 房号（房支） */
+  fang: string;
+  /** 堂号 */
+  tang: string;
+  /** 修谱年 */
+  year: string;
+  /** 编者署名 */
+  author: string;
+}
+
 export interface FamilyProject {
   meta: FamilyMeta;
   persons: Record<string, Person>;
+  /** 族谱书册信息（谱名/卷次/房号/堂号/修谱年/编者），随档案保存 */
+  book?: BookInfo;
+  /** 谱序正文，随档案保存 */
+  preface?: string;
   customLayout?: Record<string, { x: number; y: number }>;
   /** 经典模式（主脉居中、长幼阶梯错落）下的自定义节点坐标快照 */
   customLayoutClassic?: Record<string, { x: number; y: number }>;
