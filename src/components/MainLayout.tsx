@@ -9,7 +9,7 @@ import { exportTreeImage, type RenderScale } from '../utils/imageExport';
 import { exportTreeGraphHtml } from '../utils/htmlGraphExport';
 import { exportTreeHtml } from '../utils/htmlExport';
 import { exportFamilyBook, BOOK_STYLE_INFO, type BookLayoutStyle, type BookExportOptions } from '../utils/bookExport';
-import { waitTreeCanvasReady } from '../utils/exportUtils';
+import { buildBookExportTitle, getCurrentBookExportName, waitTreeCanvasReady } from '../utils/exportUtils';
 import MediaImportProgress from './MediaImportProgress';
 import SaveAsDialog, { type NotifyFn, type HtmlExportStyle } from './SaveAsDialog';
 import DataMigrationDialog from './DataMigrationDialog';
@@ -94,10 +94,10 @@ export default function MainLayout() {
     }
   }, []);
 
-  // 只读模式下禁止进入软件设置：直接访问地址时退回家谱树并提示解锁
+  // 只读模式下禁止进入家谱设置：直接访问地址时退回家谱树并提示解锁
   useEffect(() => {
     if (webLocked && location.pathname === '/settings') {
-      setToast({ text: '只读模式下暂不能进入软件设置，请先输入密码解锁编辑。', type: 'error' });
+      setToast({ text: '只读模式下暂不能进入家谱设置，请先输入密码解锁编辑。', type: 'error' });
       navigate('/tree', { replace: true });
     }
   }, [webLocked, location.pathname, navigate]);
@@ -171,7 +171,7 @@ export default function MainLayout() {
     [familyName]
   );
 
-  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式/图谱式）：传统五种为 A4 分页书册，图谱式为单页树形图谱
+  // 族谱排版导出（欧式/苏式/宝塔式/牒记式/现代式）：五种 A4 分页书册 PDF
   const handleExportBook = useCallback(
     async (style: BookLayoutStyle, options?: BookExportOptions) => {
       if (useFamilyStore.getState().webLocked && !useFamilyStore.getState().historyPreview) {
@@ -179,9 +179,9 @@ export default function MainLayout() {
         return 'cancelled' as const;
       }
       const label = BOOK_STYLE_INFO[style].label;
-      return exportFamilyBook(style, `${familyName}-族谱-${label}.pdf`, options);
+      return exportFamilyBook(style, `${buildBookExportTitle(getCurrentBookExportName(), label)}.pdf`, options);
     },
-    [familyName]
+    []
   );
 
   // 无活动项目时（如直接访问 /tree），在 effect 中重定向，避免渲染期调用 navigate 被 React 忽略
@@ -459,11 +459,11 @@ export default function MainLayout() {
             <button
               type="button"
               className="sidebar-nav-item nav-item-settings nav-item-locked"
-              title="只读模式下暂不能进入软件设置，请先输入编辑密码解锁登录"
+              title="只读模式下暂不能进入家谱设置，请先输入编辑密码解锁登录"
               onClick={openUnlockDialog}
             >
               <span className="nav-icon">⚙️</span>
-              <span>软件设置</span>
+              <span>家谱设置</span>
             </button>
           ) : (
             <NavLink
@@ -473,7 +473,7 @@ export default function MainLayout() {
               }
             >
               <span className="nav-icon">⚙️</span>
-              <span>软件设置</span>
+              <span>家谱设置</span>
             </NavLink>
           )}
 
@@ -589,7 +589,7 @@ export default function MainLayout() {
               ? `后台清理无用媒体中${cleanup.orphanFiles > 0 ? ` ${cleanup.processedFiles}/${cleanup.orphanFiles}` : '…'}`
               : cleanup.status === 'done'
                 ? `无用媒体清理完成：删除 ${cleanup.deletedFiles} 个${cleanup.deletedBytes > 0 ? `（${formatCleanupBytes(cleanup.deletedBytes)}）` : ''}`
-                : `无用媒体清理失败：${cleanup.error || '请到软件设置查看'}`}
+                : `无用媒体清理失败：${cleanup.error || '请到家谱设置查看'}`}
           </span>
           {cleanup.status !== 'running' && (
             <button
@@ -621,6 +621,10 @@ export default function MainLayout() {
         onExportImage={handleExportImage}
         onExportHtml={handleExportHtml}
         onExportBook={handleExportBook}
+        onOpenPrintPreview={() => {
+          setSaveAsOpen(false);
+          navigate('/print');
+        }}
         notify={notify}
       />
 
@@ -688,7 +692,7 @@ export default function MainLayout() {
                 </p>
               ) : (
                 <p style={{ margin: '0 0 10px 0', fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                  请输入软件「设置」中为该家谱设置的<strong>编辑密码</strong>（与加密密码相同）；只读密码只能浏览，不能解锁编辑：
+                  请输入「家谱设置」中为该家谱设置的<strong>编辑密码</strong>（与加密密码相同）；只读密码只能浏览，不能解锁编辑：
                 </p>
               )}
               <input
@@ -796,7 +800,7 @@ export default function MainLayout() {
                 1. <strong>在线编辑</strong>：网页版支持新建、编辑人员与上传照片，修改会<strong>自动保存回服务器</strong>，刷新或其他设备打开即可看到；也可以从侧边栏「家谱导出」导出族谱 PDF、家谱树图片、HTML 网页或档案备份。
               </p>
               <p style={{ margin: '0 0 10px 0' }}>
-                2. <strong>服务器档案</strong>：当前家谱的工程数据、照片等媒体、操作日志都保存在服务器数据目录中；在「软件设置 → 高级设置」可清理无用的照片等媒体、查看操作日志。
+                2. <strong>服务器档案</strong>：当前家谱的工程数据、照片等媒体、操作日志都保存在服务器数据目录中；在「家谱设置 → 高级设置」可清理无用的照片等媒体、查看操作日志。
               </p>
               <p style={{ margin: '0 0 10px 0' }}>
                 3. <strong>自动加载</strong>：打开网页时系统会自动加载服务器上最新的家谱档案。

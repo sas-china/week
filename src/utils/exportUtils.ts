@@ -2,7 +2,9 @@
 //
 // 图片（JPG/PNG）与 HTML 导出共享的逻辑：
 // DOM 画布定位与包围盒计算、品牌标识常量、图片 data URL 化、
-// 二进制 base64 编码、浏览器下载封装。
+// 二进制 base64 编码、浏览器下载封装、族谱 PDF 统一命名。
+
+import { useFamilyStore } from '../store/familyStore';
 
 // ==================== 品牌标识常量 ====================
 
@@ -234,4 +236,36 @@ export async function saveExportFile(
 ): Promise<SaveResult> {
   downloadBlob(base64ToBlob(base64Data, mimeFromFileName(defaultName)), defaultName);
   return 'saved';
+}
+
+// ==================== 族谱 PDF 统一命名 ====================
+
+/** 清理文件名片段中的非法字符与首尾空白 */
+export function sanitizeExportPart(value?: string | null): string {
+  return (value || '').replace(/[\\/:*?"<>|]/g, '').trim();
+}
+
+/**
+ * 统一族谱 PDF 导出标题（浏览器「另存为 PDF」会自动补 .pdf 后缀）：
+ *   原族谱排版：<家谱名>-谱脉-<版式>     例：示例族谱-谱脉-欧式.pdf
+ *   古籍排版：  <家谱名>-谱脉-古籍<版式> 例：示例族谱-谱脉-古籍欧式.pdf
+ */
+export function buildBookExportTitle(
+  name: string | undefined | null,
+  styleLabel: string,
+  ancient = false
+): string {
+  const n = sanitizeExportPart(name) || '家谱';
+  const label = sanitizeExportPart(styleLabel) || '族谱';
+  return `${n}-${BRAND_TEXT}-${ancient ? '古籍' : ''}${label}`;
+}
+
+/** 当前家谱用于导出文件名的名称：书名（谱名）优先，未填写时取家谱名称 */
+export function getCurrentBookExportName(): string {
+  const project = useFamilyStore.getState().project;
+  return (
+    sanitizeExportPart(project?.book?.pu) ||
+    sanitizeExportPart(project?.meta?.familyName) ||
+    '家谱'
+  );
 }

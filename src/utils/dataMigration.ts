@@ -25,6 +25,7 @@ import {
   type RelationRuleOptions,
 } from './relationRules';
 import { parentIdsOf } from './siblingOrder';
+import { defaultPrintSettings } from './printAdapter';
 
 // ==================== 迁移报告 ====================
 
@@ -53,6 +54,8 @@ export interface MigrationReport {
   skippedUnknownAge: number;
   /** 是否修改过关系数据 */
   repaired: boolean;
+  /** 是否把本机旧版书册信息一次性种入档案 */
+  bookMigrated: boolean;
   /** 旧版桌面环境自动备份文件的绝对路径（网页版为空） */
   backupPath?: string;
 }
@@ -544,12 +547,33 @@ export function migrateProjectData(project: FamilyProject): {
     isolatedPersons: [],
     skippedUnknownAge: 0,
     repaired: false,
+    bookMigrated: false,
   };
 
   if (!project) return { project, report };
   if (!project.persons) project.persons = {};
 
   normalizeRelations(project);
+
+  // 书册信息并入档案的一次性迁移：旧档案没有 book/preface 字段时，
+  // 用本机浏览器缓存中的旧全局值种入档案，此后随档案保存（服务器同步）
+  if (!project.book) {
+    try {
+      const raw = localStorage.getItem('week_print_book_settings_v1');
+      if (raw) {
+        const saved = JSON.parse(raw) as { book?: Partial<FamilyProject['book']>; preface?: string };
+        const savedBook = saved.book && typeof saved.book === 'object' ? saved.book : null;
+        const savedPreface = typeof saved.preface === 'string' && saved.preface ? saved.preface : '';
+        if (savedBook || savedPreface) {
+          project.book = { ...defaultPrintSettings(project.meta).book, ...savedBook };
+          if (savedPreface) project.preface = savedPreface;
+          report.bookMigrated = true;
+        }
+      }
+    } catch {
+      // 本地缓存不可用时跳过，使用默认值
+    }
+  }
 
   if (compareVersions(fromVersion, CURRENT_DATA_VERSION) >= 0) {
     return { project, report };

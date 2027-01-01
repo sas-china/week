@@ -1,4 +1,5 @@
-// Week — 统一软件设置管理（基于浏览器本地存储）
+// Week — 统一家谱设置/应用偏好管理（基于浏览器本地存储）
+import type { KinshipStyle } from './kinship';
 
 export type TreeLayoutMode = 'classic' | 'aligned';
 
@@ -7,6 +8,8 @@ export interface AppPrefs {
   treeLayoutMode?: TreeLayoutMode;
   /** 是否锁定家谱树人员位置；开启后人员卡片不可拖动（未设置默认锁定） */
   lockPersonPositions?: boolean;
+  /** 称谓叫法：formal=书面语（祖父/祖母），colloquial=俗称（爷爷/奶奶）；未设置默认书面语 */
+  kinshipStyle?: KinshipStyle;
   /** 上一次启动时的软件版本号；用于判断是否刚升级，决定要不要展示本次更新内容 */
   lastRunVersion?: string;
   /** 操作日志中显示的修改人署名 */
