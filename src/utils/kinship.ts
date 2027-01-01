@@ -614,18 +614,84 @@ export function kinshipTitle(
   return collateralTitle(steps, ids, persons, selfId, order);
 }
 
+// ==================== 称谓口语化（书面语 → 俗称） ====================
+
+export type KinshipStyle = 'formal' | 'colloquial';
+
+/**
+ * 有通用俗称的书面语称谓 → 俗称（按完整称谓精确匹配，不做子串替换）。
+ * 只收录确有通行俗称的称谓：天/烈/太/远/鼻祖等远祖，以及伯曾祖父、堂伯祖父、
+ * 外高祖父、养祖父等带分支或养继前缀的高阶合成称谓没有统一俗称，一律沿用书面语，
+ * 避免出现「太祖父与曾祖父都叫太爷爷」「天祖父→天爷爷」这类重复或生造的俗称。
+ */
+const COLLOQUIAL_TITLES: Record<string, string> = {
+  // 父母
+  父亲: '爸爸',
+  母亲: '妈妈',
+  // 祖辈
+  祖父: '爷爷',
+  祖母: '奶奶',
+  外祖父: '外公',
+  外祖母: '外婆',
+  伯祖父: '伯爷爷',
+  伯祖母: '伯奶奶',
+  叔祖父: '叔爷爷',
+  叔祖母: '叔奶奶',
+  姑祖父: '姑爷爷',
+  姑祖母: '姑奶奶',
+  舅祖父: '舅爷爷',
+  舅祖母: '舅奶奶',
+  姨祖父: '姨爷爷',
+  姨祖母: '姨奶奶',
+  // 曾祖辈
+  曾祖父: '太爷爷',
+  曾祖母: '太奶奶',
+  外曾祖父: '太外公',
+  外曾祖母: '太外婆',
+  // 高祖辈
+  高祖父: '老太爷爷',
+  高祖母: '老太奶奶',
+  // 伯叔姑舅姨（配偶伴称同步）
+  伯父: '大伯',
+  伯母: '大妈',
+  叔父: '叔叔',
+  婶母: '婶婶',
+  姑母: '姑姑',
+  舅父: '舅舅',
+  舅母: '舅妈',
+  姨母: '姨妈',
+  姨父: '姨夫',
+  // 配偶与岳家
+  丈夫: '老公',
+  妻子: '老婆',
+  岳父: '老丈人',
+  岳母: '丈母娘',
+};
+
+/** 堂兄→堂哥、表兄→表哥、再从兄→再从哥、族兄→族哥（含再从表/族表） */
+const COLLOQUIAL_BROTHER = /^(再从表|族表|再从|堂|表|族)兄$/;
+
+/** 把推导出的书面语称谓转换为俗称；没有通行俗称的称谓原样沿用书面语 */
+export function toColloquialKinshipTitle(title: string): string {
+  const exact = COLLOQUIAL_TITLES[title];
+  if (exact) return exact;
+  return title.replace(COLLOQUIAL_BROTHER, '$1哥');
+}
+
 // ==================== 对外主入口 ====================
 
 /**
  * 计算目标人相对于主视角的称谓。
  * 与旧版签名保持一致，内部改为 BFS 路径推导 + 查表。
  * order 为家谱中手动指定的同辈顺序（meta.siblingOrder），不传则纯按出生日期判断长幼。
+ * style 为称谓风格：formal=书面语（默认），colloquial=俗称（祖父→爷爷等）。
  */
 export function getRelationshipText(
   targetId: string,
   perspectiveId: string | undefined,
   persons: Record<string, any>,
-  order?: SiblingOrderMap
+  order?: SiblingOrderMap,
+  style: KinshipStyle = 'formal'
 ): string {
   if (!perspectiveId || !persons) return '';
   if (targetId === perspectiveId) return '主视角';
@@ -633,15 +699,17 @@ export function getRelationshipText(
   const target = persons[targetId];
   if (!target) return '';
 
+  const localize = (t: string) => (style === 'colloquial' ? toColloquialKinshipTitle(t) : t);
+
   // 虚拟占位父母：跳过称呼计算，直接按结构称呼
-  if (target.givenName === '（父亲）') return '父亲';
-  if (target.givenName === '（母亲）') return '母亲';
+  if (target.givenName === '（父亲）') return localize('父亲');
+  if (target.givenName === '（母亲）') return localize('母亲');
 
   const path = findKinshipPath(targetId, perspectiveId, persons);
   if (!path) return '家族成员';
 
   const title = kinshipTitle(path.steps, path.ids, persons, perspectiveId, order);
-  return title || '家族成员';
+  return localize(title || '家族成员');
 }
 
 // ==================== 关系路径 → 连线高亮辅助 ====================

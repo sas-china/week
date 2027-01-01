@@ -40,9 +40,12 @@ import {
   getTreeLayoutMode,
   setTreeLayoutMode,
   getLockPersonPositions,
+  getKinshipStyle,
+  setKinshipStyle,
   TREE_LAYOUT_MODE_EVENT,
   TREE_POSITION_LOCK_EVENT,
   type TreeLayoutMode,
+  type KinshipStyle,
 } from '../utils/appPrefs';
 import { type Person, getAdoptiveFathers, getAdoptiveMothers } from '../types';
 import TreeOverviewMap from '../components/TreeOverviewMap';
@@ -111,6 +114,8 @@ function writeSavedViewport(projectId: string | null, viewport: SavedViewport) {
 interface PersonNodeData {
   person: Person;
   isPerspective: boolean;
+  /** 称谓叫法：书面语/俗称（切换后节点自动刷新） */
+  kinshipStyle?: KinshipStyle;
   /** 侧栏卡片类型：attached = 关系附属（养/继父母、第二配偶等），isolated = 真孤立 */
   sideKind?: 'attached' | 'isolated';
   showCoordinates?: boolean;
@@ -149,17 +154,19 @@ function PersonNode({ data }: { data: PersonNodeData }) {
   const anonymizedNames = useFamilyStore((state) => state.anonymizedNames);
   const perspectiveId = project?.meta.defaultPerspectiveId;
   const personsMap = project?.persons || {};
+  const activeKinshipStyle = data.kinshipStyle ?? getKinshipStyle();
   const relationText = getRelationshipText(
     person.id,
     perspectiveId,
     personsMap,
-    project?.meta.siblingOrder
+    project?.meta.siblingOrder,
+    activeKinshipStyle
   );
   // 反向称谓：我对该人而言是什么（用于“我是他 X”）
   const isPerspectiveSelf = !!perspectiveId && person.id === perspectiveId;
   const reverseRelationText =
     !isPerspectiveSelf && perspectiveId
-      ? getRelationshipText(perspectiveId, person.id, personsMap, project?.meta.siblingOrder)
+      ? getRelationshipText(perspectiveId, person.id, personsMap, project?.meta.siblingOrder, activeKinshipStyle)
       : '';
   const isGenericReciprocalRelation =
     !isPerspectiveSelf && relationText === '家族成员' && reverseRelationText === '家族成员';
@@ -587,6 +594,8 @@ function TreePageContent() {
   // 锁定人员位置：开启后不可拖动节点，避免误触打乱排布
   const [lockPersonPositions, setLockPersonPositionsState] = useState<boolean>(() => getLockPersonPositions());
   const lockPersonPositionsRef = useRef(lockPersonPositions);
+  // 称谓叫法：书面语（祖父/祖母）或俗称（爷爷/奶奶），本机持久化
+  const [kinshipStyle, setKinshipStyleState] = useState<KinshipStyle>(() => getKinshipStyle());
   // 是否为窄屏（手机端）：用于降低最小缩放并让初始视口适配整棵树
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches
@@ -715,6 +724,19 @@ function TreePageContent() {
       }))
     );
   }, [lockPersonPositions, setNodes]);
+
+  // 切换称呼叫法时同步到所有节点数据，让节点上的称谓重新渲染
+  useEffect(() => {
+    setNodes((prevNodes) =>
+      prevNodes.map((node) => ({
+        ...node,
+        data: {
+          ...node.data,
+          kinshipStyle,
+        },
+      }))
+    );
+  }, [kinshipStyle, setNodes]);
 
   // 当坐标系开启状态变化时，动态更新所有 node.data 中的 showCoordinates 状态，保留其现有的坐标位置
   useEffect(() => {
@@ -2751,7 +2773,8 @@ function TreePageContent() {
           p.id,
           project?.meta.defaultPerspectiveId,
           project?.persons || {},
-          project?.meta.siblingOrder
+          project?.meta.siblingOrder,
+          kinshipStyle
         );
         return name.includes(pickerKeyword) || rel.includes(pickerKeyword);
       })
@@ -2786,7 +2809,8 @@ function TreePageContent() {
               p.id,
               project?.meta.defaultPerspectiveId,
               project?.persons || {},
-              siblingOrder
+              siblingOrder,
+              kinshipStyle
             ),
       bornLabel: p.birthDateSolar ? p.birthDateSolar.slice(0, 10) : '出生日期未知',
       manual: defaultIds.indexOf(p.id) !== index,
@@ -2903,6 +2927,34 @@ function TreePageContent() {
           >
             主视角：{perspectiveLabel}
           </button>
+          <div className="kinship-style-seg" role="group" aria-label="称谓叫法">
+            <button
+              type="button"
+              className={`kinship-style-seg-btn${kinshipStyle === 'formal' ? ' active' : ''}`}
+              aria-pressed={kinshipStyle === 'formal'}
+              onClick={() => {
+                if (kinshipStyle === 'formal') return;
+                setKinshipStyle('formal');
+                setKinshipStyleState('formal');
+              }}
+              title="书面语称谓（祖父/祖母）"
+            >
+              书面
+            </button>
+            <button
+              type="button"
+              className={`kinship-style-seg-btn${kinshipStyle === 'colloquial' ? ' active' : ''}`}
+              aria-pressed={kinshipStyle === 'colloquial'}
+              onClick={() => {
+                if (kinshipStyle === 'colloquial') return;
+                setKinshipStyle('colloquial');
+                setKinshipStyleState('colloquial');
+              }}
+              title="俗称称谓（爷爷/奶奶）"
+            >
+              俗称
+            </button>
+          </div>
           <div className="custom-layout-btn-wrapper">
             <button
               className="btn btn-sm btn-secondary"
@@ -3098,7 +3150,8 @@ function TreePageContent() {
                       p.id,
                       project?.meta.defaultPerspectiveId,
                       project?.persons || {},
-                      project?.meta.siblingOrder
+                      project?.meta.siblingOrder,
+                      kinshipStyle
                     );
                 return (
                   <button

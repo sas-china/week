@@ -112,7 +112,7 @@
   color: var(--color-text-secondary);
 }
 
-/* 只读模式下被禁用的导航项（如软件设置） */
+/* 只读模式下被禁用的导航项（如家谱设置） */
 .sidebar-nav-item.nav-item-locked {
   opacity: 0.45;
   cursor: not-allowed;
@@ -489,7 +489,7 @@
   color: var(--color-text-primary);
 }
 
-/* ==================== 族谱排版版式（双列网格，六种版式一屏显示） ==================== */
+/* ==================== 族谱排版版式（双列网格：五种 PDF 版式 + 古籍排版入口） ==================== */
 .saveas-book-formats {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -533,6 +533,30 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+/* 「古籍排版」入口卡片：与版式卡片同排，点击进入 /print 预览页 */
+.saveas-book-format-link {
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  align-items: center;
+  border-style: dashed;
+  border-color: var(--color-accent-light);
+}
+
+.saveas-book-format-link:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-lighter);
+}
+
+.saveas-book-format-link:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.saveas-book-format-link .saveas-book-format-label {
+  color: var(--color-accent);
 }
 
 .saveas-book-format-label {

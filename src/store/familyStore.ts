@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import type {
   FamilyProject,
   FamilyMeta,
+  BookInfo,
   Person,
   RecentProject,
 } from '../types';
@@ -33,6 +34,7 @@ import {
 } from '../utils/archiveCrypto';
 import { saveRecentProjectsList } from '../utils/appSettings';
 import { migrateProjectData, type MigrationReport } from '../utils/dataMigration';
+import { defaultPrintSettings } from '../utils/printAdapter';
 // ==================== 持久化工具 ====================
 
 const STORAGE_PREFIX = 'yiranji_project_';
@@ -330,6 +332,8 @@ interface FamilyStore {
 
   // 元数据操作
   updateMeta: (updates: Partial<FamilyMeta>) => void;
+  /** 修改族谱书册信息（谱名/卷次/房号/堂号/修谱年/编者/谱序）：随档案保存并服务器同步 */
+  updateBookInfo: (patch: Partial<BookInfo> & { preface?: string }) => void;
   changeProjectPassword: (newPassword: string | null) => Promise<void>;
   /**
    * 设置/修改只读密码：网页端打开家谱时校验；传 null 取消。
@@ -414,6 +418,8 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     const project: FamilyProject = {
       meta,
       persons: {},
+      book: defaultPrintSettings(meta).book,
+      preface: '',
     };
 
     // 新建家谱直接写入服务器数据目录（同名目录自动追加序号），避免只存在浏览器里服务器找不到
@@ -487,7 +493,7 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
         // 存储空间不足时不影响打开
       }
     }
-    if (report.versionBumped) {
+    if (report.versionBumped || report.bookMigrated) {
       saveProject(projectId, project);
     }
 
@@ -796,6 +802,21 @@ export const useFamilyStore = create<FamilyStore>((set, get) => ({
     if (metaChanges.length > 0) {
       writeAudit(get, '修改家谱信息', `修改家谱「${updatedMeta.familyName}」：${metaChanges.join('；')}`);
     }
+  },
+
+  updateBookInfo: (patch) => {
+    const { project } = get();
+    if (!project) return;
+    const { preface, ...bookPatch } = patch;
+    const updatedProject: FamilyProject = {
+      ...project,
+      book: Object.keys(bookPatch).length
+        ? { ...defaultPrintSettings(project.meta).book, ...project.book, ...bookPatch }
+        : project.book,
+      preface: preface !== undefined ? preface : project.preface,
+    };
+    set({ project: updatedProject, isDirty: true });
+    autoSave(get);
   },
 
   changeProjectPassword: async (newPassword: string | null) => {
